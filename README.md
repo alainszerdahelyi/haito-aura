@@ -34,6 +34,8 @@ The two Sub-GHz modules need no extra hardware.
 
 ## Build
 
+Prebuilt `.fap` files for Momentum `mntm-011` and `mntm-012` are on the [Releases page](https://github.com/alainszerdahelyi/haito-aura/releases/latest). Copy the one that matches your firmware to `SD Card/apps/Tools/`.
+
 The app is a regular external app (`.fap`) and builds with [ufbt](https://github.com/flipperdevices/flipperzero-ufbt) against the Momentum SDK.
 
 ```sh
