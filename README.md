@@ -4,7 +4,7 @@ Flipper Zero app that shows the radio activity around you. A defensive RF hygien
 
 aura listens and displays. It shows where something is transmitting and how strong it is. It does not identify devices. The CC1101 and the NRF24 are used in receive mode only, and the WLAN module asks the ESP32's Marauder firmware for an access point scan. aura never jams, replays or connects to anything.
 
-**Status:** v0.7. Sub-GHz, 2.4 GHz, signal locator and Wi-Fi are tested on a Flipper Zero with an AIO V1.4 board. Bluetooth LE is planned. The on-device interface is in German.
+**Status:** v0.8. Sub-GHz, 2.4 GHz, signal locator and Wi-Fi are tested on a Flipper Zero with an AIO V1.4 board. Bluetooth LE is planned. The on-device interface is in German.
 
 ## Modules
 
@@ -13,7 +13,7 @@ aura listens and displays. It shows where something is transmitting and how stro
 | Sub-GHz 433/868 | Activity on seven fixed frequencies, relative to a noise floor the app learns by itself. Header shows `ruhig` (quiet) or `aktiv!`. | Internal CC1101 | Tested on a Flipper Zero |
 | 2.4 GHz (NRF24) | Spectrum across 126 channels, 2400 to 2525 MHz, with markers for Wi-Fi channels 1, 6 and 11. | NRF24L01+ on the external SPI bus | Tested on a Flipper Zero with an AIO V1.4 board |
 | Peilen (Sub-GHz) | Signal locator for one frequency: large level bar with peak hold, value in dBm, vibration that pulses faster as the signal gets stronger, optional tone that rises in pitch. | Internal CC1101 | Tested on a Flipper Zero |
-| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board and with the official Wi-Fi devboard |
+| WLAN (ESP32) | List of access points with signal strength, strongest first, up to 24 networks. Six fit on screen; Up and Down scroll, the header shows the position (e.g. `3-8/8 Netze`). | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board and with the official Wi-Fi devboard |
 | Bluetooth LE | Placeholder | | Planned |
 | Info | Version and short notice | | |
 

@@ -93,8 +93,10 @@ typedef struct {
     char ssid[WIFI_MAX][WIFI_SSID_LEN + 1];
     int8_t rssi[WIFI_MAX];
     uint8_t count;
+    uint8_t scroll; /* erste sichtbare Zeile */
     bool esp_seen;
 } WifiModel;
+#define WIFI_ROWS 6
 
 typedef struct {
     uint8_t freq_idx;
@@ -621,14 +623,42 @@ static void wifi_rx_cb(FuriHalSerialHandle* handle, FuriHalSerialRxEvent event, 
     }
 }
 
+/* Staerkstes Netz zuerst. Insertion Sort, stabil bei gleichen Werten. */
+static void wifi_sort(WifiModel* m) {
+    for(int i = 1; i < m->count; i++) {
+        int8_t r = m->rssi[i];
+        char s[WIFI_SSID_LEN + 1];
+        memcpy(s, m->ssid[i], sizeof(s));
+        int j = i - 1;
+        while(j >= 0 && m->rssi[j] < r) {
+            m->rssi[j + 1] = m->rssi[j];
+            memcpy(m->ssid[j + 1], m->ssid[j], sizeof(s));
+            j--;
+        }
+        m->rssi[j + 1] = r;
+        memcpy(m->ssid[j + 1], s, sizeof(s));
+    }
+}
+
+static int wifi_max_scroll(const WifiModel* m) {
+    return (m->count > WIFI_ROWS) ? m->count - WIFI_ROWS : 0;
+}
+
+static bool wifi_input(InputEvent* event, void* ctx);
+
 static void wifi_draw(Canvas* canvas, void* model) {
     WifiModel* m = model;
     canvas_clear(canvas);
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, 2, 9, "WLAN");
     canvas_set_font(canvas, FontSecondary);
-    char hdr[16];
-    snprintf(hdr, sizeof(hdr), "%d Netze", (int)m->count);
+    char hdr[24];
+    int first = m->scroll;
+    if(first > wifi_max_scroll(m)) first = wifi_max_scroll(m);
+    if(m->count > WIFI_ROWS)
+        snprintf(hdr, sizeof(hdr), "%d-%d/%d Netze", first + 1, first + WIFI_ROWS, (int)m->count);
+    else
+        snprintf(hdr, sizeof(hdr), "%d Netze", (int)m->count);
     canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, hdr);
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->esp_seen) {
@@ -641,9 +671,8 @@ static void wifi_draw(Canvas* canvas, void* model) {
         canvas_draw_str(canvas, 2, 30, "Scanne Netze ...");
         return;
     }
-    int rows = 6;
-    for(int r = 0; r < rows; r++) {
-        int i = r;
+    for(int r = 0; r < WIFI_ROWS; r++) {
+        int i = first + r;
         if(i >= m->count) break;
         uint8_t y = 19 + r * 7;
         char name[14];
@@ -704,6 +733,7 @@ static int32_t wifi_worker(void* ctx) {
                                 m->rssi[m->count] = (int8_t)rssi;
                                 m->count++;
                             }
+                            wifi_sort(m);
                         },
                         true);
                 } else {
@@ -719,6 +749,25 @@ static int32_t wifi_worker(void* ctx) {
     return 0;
 }
 
+/* Hoch/Runter blaettert durch die Liste */
+static bool wifi_input(InputEvent* event, void* ctx) {
+    HaitoAura* app = ctx;
+    if(event->type != InputTypeShort && event->type != InputTypeRepeat) return false;
+    if(event->key != InputKeyUp && event->key != InputKeyDown) return false;
+    with_view_model(
+        app->wifi_view,
+        WifiModel * m,
+        {
+            int max = wifi_max_scroll(m);
+            int s = m->scroll > max ? max : m->scroll;
+            if(event->key == InputKeyUp && s > 0) s--;
+            if(event->key == InputKeyDown && s < max) s++;
+            m->scroll = (uint8_t)s;
+        },
+        true);
+    return true;
+}
+
 static void wifi_tx(HaitoAura* app, const char* cmd) {
     if(app->wifi_serial)
         furi_hal_serial_tx(app->wifi_serial, (const uint8_t*)cmd, strlen(cmd));
@@ -726,7 +775,8 @@ static void wifi_tx(HaitoAura* app, const char* cmd) {
 
 static void wifi_enter(void* ctx) {
     HaitoAura* app = ctx;
-    with_view_model(app->wifi_view, WifiModel * m, { m->count = 0; m->esp_seen = false; }, true);
+    with_view_model(
+        app->wifi_view, WifiModel * m, { m->count = 0; m->scroll = 0; m->esp_seen = false; }, true);
     aura_5v_on();
     app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
     app->wifi_serial = furi_hal_serial_control_acquire(momentum_settings.uart_esp_channel);
@@ -806,7 +856,7 @@ static void build_about(HaitoAura* app) {
     widget_add_string_element(
         app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, "Funkfeld sichtbar machen");
     widget_add_string_element(
-        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.7  -  haito.ch");
+        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.8  -  haito.ch");
     widget_add_string_element(
         app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, "Nur eigenes Netz/Freigabe");
 }
@@ -864,6 +914,7 @@ static HaitoAura* app_alloc(void) {
     view_allocate_model(app->wifi_view, ViewModelTypeLocking, sizeof(WifiModel));
     view_set_context(app->wifi_view, app);
     view_set_draw_callback(app->wifi_view, wifi_draw);
+    view_set_input_callback(app->wifi_view, wifi_input);
     view_set_enter_callback(app->wifi_view, wifi_enter);
     view_set_exit_callback(app->wifi_view, wifi_exit);
     view_set_previous_callback(app->wifi_view, cb_back_submenu);
