@@ -1,0 +1,811 @@
+#include <furi.h>
+#include <furi_hal.h>
+#include <string.h>
+#include <stdlib.h>
+#include <gui/gui.h>
+#include <gui/view_dispatcher.h>
+#include <gui/view.h>
+#include <gui/modules/submenu.h>
+#include <gui/modules/widget.h>
+#include <input/input.h>
+#include <lib/subghz/devices/devices.h>
+
+#define TAG "haito_aura"
+
+/* ===== Sub-GHz ===== */
+static const uint32_t haito_aura_freqs[] = {
+    433420000, 433920000, 434420000, 434775000, 868350000, 868950000, 869850000,
+};
+#define FREQ_COUNT (sizeof(haito_aura_freqs) / sizeof(haito_aura_freqs[0]))
+#define RSSI_MIN -110.0f
+#define RSSI_MAX -50.0f
+
+/* ===== NRF24 (2.4 GHz) ueber externen SPI ===== */
+#define NRF_CH_COUNT 126
+#define NRF_SPI (&furi_hal_spi_bus_handle_external)
+#define NRF_CE (&gpio_ext_pb2)
+#define NRF_REG_CONFIG 0x00
+#define NRF_REG_EN_AA 0x01
+#define NRF_REG_RF_CH 0x05
+#define NRF_REG_RF_SETUP 0x06
+#define NRF_REG_RPD 0x09
+#define NRF_CMD_W 0x20
+
+typedef enum {
+    ViewSubmenu,
+    ViewSubghz,
+    ViewNrf24,
+    ViewPeil,
+    ViewWifi,
+    ViewPlaceholder,
+    ViewAbout,
+} HaitoAuraViewId;
+
+typedef enum {
+    ItemSubghz,
+    ItemNrf24,
+    ItemPeil,
+    ItemWifi,
+    ItemBle,
+    ItemAbout,
+} HaitoAuraItem;
+
+typedef struct {
+    float rssi[FREQ_COUNT];
+    float baseline[FREQ_COUNT];
+    float peak[FREQ_COUNT]; /* Abweichung ueber Rauschen, mit Decay */
+    uint8_t active[FREQ_COUNT]; /* Hervorhebungs-Timer */
+    bool init_done;
+    bool device_ok;
+} SubghzModel;
+
+typedef struct {
+    uint8_t activity[NRF_CH_COUNT];
+    bool device_ok;
+    uint32_t sweeps;
+} Nrf24Model;
+
+#define WIFI_MAX 24
+#define WIFI_SSID_LEN 32
+typedef struct {
+    char ssid[WIFI_MAX][WIFI_SSID_LEN + 1];
+    int8_t rssi[WIFI_MAX];
+    uint8_t count;
+    bool esp_seen;
+} WifiModel;
+
+typedef struct {
+    uint8_t freq_idx;
+    float rssi;
+    float peak;
+    bool sound;
+} PeilModel;
+
+typedef struct {
+    ViewDispatcher* view_dispatcher;
+    Submenu* submenu;
+    View* subghz_view;
+    View* nrf24_view;
+    View* peil_view;
+    View* wifi_view;
+    FuriHalSerialHandle* wifi_serial;
+    FuriStreamBuffer* wifi_rx_stream;
+    Widget* widget_placeholder;
+    Widget* widget_about;
+    FuriThread* worker;
+    volatile bool worker_running;
+    const SubGhzDevice* device;
+} HaitoAura;
+
+static uint32_t cb_exit(void* ctx) {
+    UNUSED(ctx);
+    return VIEW_NONE;
+}
+static uint32_t cb_back_submenu(void* ctx) {
+    UNUSED(ctx);
+    return ViewSubmenu;
+}
+
+static int bar_len(float rssi, int maxpx) {
+    if(rssi <= RSSI_MIN) return 0;
+    float v = (rssi - RSSI_MIN) / (RSSI_MAX - RSSI_MIN);
+    if(v < 0) v = 0;
+    if(v > 1) v = 1;
+    return (int)(v * maxpx);
+}
+
+/* ---------- Sub-GHz View ---------- */
+#define DELTA_MAX 25.0f
+static int delta_len(float delta, int maxpx) {
+    if(delta <= 0.0f) return 0;
+    float v = delta / DELTA_MAX;
+    if(v > 1.0f) v = 1.0f;
+    return (int)(v * maxpx);
+}
+
+static void subghz_draw(Canvas* canvas, void* model) {
+    SubghzModel* m = model;
+    canvas_clear(canvas);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, "Sub-GHz");
+    canvas_set_font(canvas, FontSecondary);
+    bool any = false;
+    for(size_t i = 0; i < FREQ_COUNT; i++)
+        if(m->active[i] > 0) any = true;
+    canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, any ? "aktiv!" : "ruhig");
+    canvas_draw_line(canvas, 0, 11, 127, 11);
+    if(!m->device_ok) {
+        canvas_draw_str(canvas, 2, 34, "CC1101 nicht bereit");
+        return;
+    }
+    const int bx = 46, bw = 74;
+    for(size_t i = 0; i < FREQ_COUNT; i++) {
+        uint8_t y = 19 + i * 7;
+        bool act = m->active[i] > 0;
+        if(act) {
+            canvas_draw_box(canvas, 0, y - 6, 128, 7);
+            canvas_set_color(canvas, ColorWhite);
+        }
+        char fbuf[9];
+        snprintf(
+            fbuf, sizeof(fbuf), "%lu.%02lu",
+            (unsigned long)(haito_aura_freqs[i] / 1000000UL),
+            (unsigned long)((haito_aura_freqs[i] % 1000000UL) / 10000UL));
+        canvas_draw_str(canvas, 2, y, fbuf);
+        float delta = m->rssi[i] - m->baseline[i];
+        canvas_draw_frame(canvas, bx, y - 5, bw + 2, 6);
+        int len = delta_len(delta, bw);
+        if(len > 0) canvas_draw_box(canvas, bx + 1, y - 4, len, 4);
+        int pk = delta_len(m->peak[i], bw);
+        if(pk > 0) canvas_draw_line(canvas, bx + 1 + pk, y - 5, bx + 1 + pk, y);
+        if(act) canvas_set_color(canvas, ColorBlack);
+    }
+}
+
+static int32_t subghz_worker(void* ctx) {
+    HaitoAura* app = ctx;
+    const SubGhzDevice* dev = app->device;
+    while(app->worker_running) {
+        for(size_t i = 0; i < FREQ_COUNT && app->worker_running; i++) {
+            uint32_t f = haito_aura_freqs[i];
+            if(!subghz_devices_is_frequency_valid(dev, f)) continue;
+            subghz_devices_idle(dev);
+            subghz_devices_set_frequency(dev, f);
+            subghz_devices_set_rx(dev);
+            furi_delay_ms(3);
+            float rssi = subghz_devices_get_rssi(dev);
+            subghz_devices_idle(dev);
+            with_view_model(
+                app->subghz_view,
+                SubghzModel * m,
+                {
+                    m->rssi[i] = rssi;
+                    if(!m->init_done) m->baseline[i] = rssi;
+                    float delta = rssi - m->baseline[i];
+                    /* Rauschen folgen (schnell runter, sehr langsam hoch), Signale ignorieren */
+                    if(rssi < m->baseline[i])
+                        m->baseline[i] = m->baseline[i] * 0.8f + rssi * 0.2f;
+                    else
+                        m->baseline[i] = m->baseline[i] * 0.995f + rssi * 0.005f;
+                    if(delta > m->peak[i]) m->peak[i] = delta;
+                    if(delta > 8.0f) m->active[i] = 25;
+                },
+                false);
+        }
+        with_view_model(
+            app->subghz_view,
+            SubghzModel * m,
+            {
+                m->init_done = true;
+                for(size_t j = 0; j < FREQ_COUNT; j++) {
+                    if(m->peak[j] > 0.5f) m->peak[j] -= 0.5f; else m->peak[j] = 0.0f;
+                    if(m->active[j] > 0) m->active[j]--;
+                }
+            },
+            true);
+        furi_delay_ms(40);
+    }
+    return 0;
+}
+
+static void subghz_enter(void* ctx) {
+    HaitoAura* app = ctx;
+    subghz_devices_init();
+    app->device = subghz_devices_get_by_name("cc1101_int");
+    bool ok = false;
+    if(app->device) {
+        subghz_devices_begin(app->device);
+        subghz_devices_reset(app->device);
+        subghz_devices_load_preset(app->device, FuriHalSubGhzPresetOok650Async, NULL);
+        subghz_devices_idle(app->device);
+        ok = true;
+    }
+    with_view_model(
+        app->subghz_view,
+        SubghzModel * m,
+        {
+            for(size_t i = 0; i < FREQ_COUNT; i++) {
+                m->rssi[i] = -110.0f;
+                m->baseline[i] = 0.0f;
+                m->peak[i] = 0.0f;
+                m->active[i] = 0;
+            }
+            m->init_done = false;
+            m->device_ok = ok;
+        },
+        true);
+    if(ok) {
+        app->worker_running = true;
+        app->worker = furi_thread_alloc_ex("haito_aura_sg", 4096, subghz_worker, app);
+        furi_thread_start(app->worker);
+    }
+}
+
+static void worker_stop(HaitoAura* app) {
+    if(app->worker) {
+        app->worker_running = false;
+        furi_thread_join(app->worker);
+        furi_thread_free(app->worker);
+        app->worker = NULL;
+    }
+}
+
+static void subghz_exit(void* ctx) {
+    HaitoAura* app = ctx;
+    worker_stop(app);
+    if(app->device) {
+        subghz_devices_idle(app->device);
+        subghz_devices_sleep(app->device);
+        subghz_devices_end(app->device);
+        app->device = NULL;
+    app->wifi_serial = NULL;
+    app->wifi_rx_stream = NULL;
+    }
+    subghz_devices_deinit();
+}
+
+/* ---------- NRF24 Treiber (minimal, passiv) ---------- */
+static void nrf_write_reg(uint8_t reg, uint8_t val) {
+    uint8_t tx[2] = {(uint8_t)(NRF_CMD_W | (reg & 0x1F)), val};
+    uint8_t rx[2] = {0};
+    furi_hal_spi_acquire(NRF_SPI);
+    furi_hal_spi_bus_trx(NRF_SPI, tx, rx, 2, 100);
+    furi_hal_spi_release(NRF_SPI);
+}
+static uint8_t nrf_read_reg(uint8_t reg) {
+    uint8_t tx[2] = {(uint8_t)(reg & 0x1F), 0xFF};
+    uint8_t rx[2] = {0};
+    furi_hal_spi_acquire(NRF_SPI);
+    furi_hal_spi_bus_trx(NRF_SPI, tx, rx, 2, 100);
+    furi_hal_spi_release(NRF_SPI);
+    return rx[1];
+}
+static bool nrf_present(void) {
+    nrf_write_reg(NRF_REG_RF_CH, 0x53);
+    return nrf_read_reg(NRF_REG_RF_CH) == 0x53;
+}
+static void nrf_init(void) {
+    furi_hal_gpio_init(NRF_CE, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
+    furi_hal_gpio_write(NRF_CE, false);
+    nrf_write_reg(NRF_REG_EN_AA, 0x00);
+    nrf_write_reg(NRF_REG_RF_SETUP, 0x06); /* 1 Mbps, 0 dBm */
+    nrf_write_reg(NRF_REG_CONFIG, 0x73); /* IRQ maskiert, PWR_UP, PRX */
+    furi_delay_ms(2);
+}
+static void nrf_deinit(void) {
+    nrf_write_reg(NRF_REG_CONFIG, 0x00); /* power down */
+    furi_hal_gpio_write(NRF_CE, false);
+    furi_hal_gpio_init(NRF_CE, GpioModeAnalog, GpioPullNo, GpioSpeedLow);
+}
+static int nrf_scan_channel(uint8_t ch) {
+    furi_hal_gpio_write(NRF_CE, false);
+    nrf_write_reg(NRF_REG_RF_CH, ch);
+    furi_hal_gpio_write(NRF_CE, true);
+    furi_delay_us(300);
+    furi_hal_gpio_write(NRF_CE, false);
+    return nrf_read_reg(NRF_REG_RPD) & 0x01;
+}
+
+/* ---------- NRF24 View ---------- */
+static void nrf24_draw(Canvas* canvas, void* model) {
+    Nrf24Model* m = model;
+    canvas_clear(canvas);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, "2.4 GHz");
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, "NRF24");
+    canvas_draw_line(canvas, 0, 11, 127, 11);
+    if(!m->device_ok) {
+        canvas_draw_str(canvas, 2, 30, "NRF24 nicht gefunden.");
+        canvas_draw_str(canvas, 2, 42, "AIO-Board aufgesteckt?");
+        return;
+    }
+    const int base = 56;
+    for(int ch = 0; ch < NRF_CH_COUNT; ch++) {
+        int h = (m->activity[ch] * 42) / 100;
+        if(h > 0) canvas_draw_line(canvas, 1 + ch, base, 1 + ch, base - h);
+    }
+    canvas_draw_line(canvas, 0, base + 1, 127, base + 1);
+    /* WLAN 1/6/11 -> NRF-Kanal 12/37/62 */
+    const int wlan[] = {12, 37, 62};
+    for(int i = 0; i < 3; i++) {
+        int x = 1 + wlan[i];
+        canvas_draw_line(canvas, x, base + 2, x, base + 3);
+    }
+    canvas_draw_str(canvas, 2, 64, "2400");
+    canvas_draw_str_aligned(canvas, 127, 64, AlignRight, AlignBottom, "2525 MHz");
+}
+
+static int32_t nrf24_worker(void* ctx) {
+    HaitoAura* app = ctx;
+    while(app->worker_running) {
+        for(int ch = 0; ch < NRF_CH_COUNT && app->worker_running; ch++) {
+            int rpd = nrf_scan_channel((uint8_t)ch);
+            with_view_model(
+                app->nrf24_view,
+                Nrf24Model * m,
+                {
+                    if(rpd) {
+                        if(m->activity[ch] <= 80) m->activity[ch] += 20;
+                        else m->activity[ch] = 100;
+                    } else {
+                        if(m->activity[ch] >= 3) m->activity[ch] -= 3;
+                        else m->activity[ch] = 0;
+                    }
+                },
+                false);
+        }
+        with_view_model(app->nrf24_view, Nrf24Model * m, { m->sweeps++; }, true);
+    }
+    return 0;
+}
+
+static void nrf24_enter(void* ctx) {
+    HaitoAura* app = ctx;
+    nrf_init();
+    bool ok = nrf_present();
+    with_view_model(
+        app->nrf24_view,
+        Nrf24Model * m,
+        {
+            memset(m->activity, 0, sizeof(m->activity));
+            m->device_ok = ok;
+            m->sweeps = 0;
+        },
+        true);
+    if(ok) {
+        app->worker_running = true;
+        app->worker = furi_thread_alloc_ex("haito_aura_nrf", 2048, nrf24_worker, app);
+        furi_thread_start(app->worker);
+    } else {
+        nrf_deinit();
+    }
+}
+
+static void nrf24_exit(void* ctx) {
+    HaitoAura* app = ctx;
+    worker_stop(app);
+    nrf_deinit();
+}
+
+/* ---------- Peil-Modus (Sub-GHz) ---------- */
+static const char* peil_typ(uint32_t f) {
+    return (f < 500000000UL) ? "433 MHz: Fernbedienungen" : "868 MHz: Sensoren/Melder";
+}
+
+static void peil_draw(Canvas* canvas, void* model) {
+    PeilModel* m = model;
+    canvas_clear(canvas);
+    uint32_t f = haito_aura_freqs[m->freq_idx];
+    canvas_set_font(canvas, FontPrimary);
+    char fbuf[16];
+    snprintf(
+        fbuf, sizeof(fbuf), "%lu.%02lu MHz",
+        (unsigned long)(f / 1000000UL), (unsigned long)((f % 1000000UL) / 10000UL));
+    canvas_draw_str(canvas, 2, 11, fbuf);
+    canvas_draw_str_aligned(canvas, 126, 11, AlignRight, AlignBottom, "< >");
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str(canvas, 2, 22, peil_typ(f));
+    /* grosser Pegelbalken */
+    int len = bar_len(m->rssi, 122);
+    canvas_draw_frame(canvas, 2, 26, 124, 17);
+    if(len > 0) canvas_draw_box(canvas, 3, 27, len, 15);
+    int pk = bar_len(m->peak, 122);
+    if(pk > 0) canvas_draw_line(canvas, 3 + pk, 26, 3 + pk, 42);
+    /* grosser dBm-Wert */
+    char v[8];
+    if(m->rssi > RSSI_MIN) {
+        snprintf(v, sizeof(v), "%d", (int)m->rssi);
+        canvas_set_font(canvas, FontBigNumbers);
+        canvas_draw_str(canvas, 2, 63, v);
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str(canvas, 52, 63, "dBm");
+    } else {
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str(canvas, 2, 60, "kein Signal");
+    }
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 126, 63, AlignRight, AlignBottom, m->sound ? "Ton an" : "Ton aus");
+}
+
+static bool peil_input(InputEvent* event, void* ctx) {
+    HaitoAura* app = ctx;
+    if(event->type != InputTypeShort) return false;
+    if(event->key == InputKeyLeft) {
+        with_view_model(app->peil_view, PeilModel * m,
+            { m->freq_idx = (m->freq_idx == 0) ? (uint8_t)(FREQ_COUNT - 1) : (uint8_t)(m->freq_idx - 1); m->peak = -127.0f; }, true);
+        return true;
+    } else if(event->key == InputKeyRight) {
+        with_view_model(app->peil_view, PeilModel * m,
+            { m->freq_idx = (uint8_t)((m->freq_idx + 1) % FREQ_COUNT); m->peak = -127.0f; }, true);
+        return true;
+    } else if(event->key == InputKeyOk) {
+        with_view_model(app->peil_view, PeilModel * m, { m->sound = !m->sound; }, true);
+        return true;
+    }
+    return false;
+}
+
+static int32_t peil_worker(void* ctx) {
+    HaitoAura* app = ctx;
+    const SubGhzDevice* dev = app->device;
+    int phase = 0;
+    bool spk = false;
+    while(app->worker_running) {
+        uint8_t idx = 0; bool snd = false;
+        with_view_model(app->peil_view, PeilModel * m, { idx = m->freq_idx; snd = m->sound; }, false);
+        uint32_t f = haito_aura_freqs[idx];
+        subghz_devices_idle(dev);
+        subghz_devices_set_frequency(dev, f);
+        subghz_devices_set_rx(dev);
+        furi_delay_ms(5);
+        float rssi = subghz_devices_get_rssi(dev);
+        subghz_devices_idle(dev);
+        with_view_model(app->peil_view, PeilModel * m,
+            { m->rssi = rssi; if(rssi > m->peak) m->peak = rssi; }, true);
+        /* Staerke 0..100 */
+        int str = 0;
+        if(rssi > -92.0f) { str = (int)((rssi + 92.0f) * (100.0f / 42.0f)); if(str > 100) str = 100; }
+        /* Vibration: Puls-Rate proportional */
+        if(str > 5) {
+            phase += str;
+            if(phase >= 260) { phase = 0; furi_hal_vibro_on(true); furi_delay_ms(8); furi_hal_vibro_on(false); }
+        } else { phase = 0; }
+        /* Ton: Tonhoehe proportional */
+        if(snd && str > 5) {
+            if(!spk) spk = furi_hal_speaker_acquire(30);
+            if(spk) furi_hal_speaker_start(220.0f + str * 16.0f, 0.4f);
+        } else if(spk) {
+            furi_hal_speaker_stop(); furi_hal_speaker_release(); spk = false;
+        }
+        furi_delay_ms(25);
+    }
+    if(spk) { furi_hal_speaker_stop(); furi_hal_speaker_release(); }
+    furi_hal_vibro_on(false);
+    return 0;
+}
+
+static void peil_enter(void* ctx) {
+    HaitoAura* app = ctx;
+    subghz_devices_init();
+    app->device = subghz_devices_get_by_name("cc1101_int");
+    bool ok = false;
+    if(app->device) {
+        subghz_devices_begin(app->device);
+        subghz_devices_reset(app->device);
+        subghz_devices_load_preset(app->device, FuriHalSubGhzPresetOok650Async, NULL);
+        subghz_devices_idle(app->device);
+        ok = true;
+    }
+    with_view_model(app->peil_view, PeilModel * m,
+        { m->rssi = -127.0f; m->peak = -127.0f; }, true);
+    if(ok) {
+        app->worker_running = true;
+        app->worker = furi_thread_alloc_ex("haito_aura_peil", 4096, peil_worker, app);
+        furi_thread_start(app->worker);
+    }
+}
+
+static void peil_exit(void* ctx) {
+    HaitoAura* app = ctx;
+    worker_stop(app);
+    furi_hal_vibro_on(false);
+    if(app->device) {
+        subghz_devices_idle(app->device);
+        subghz_devices_sleep(app->device);
+        subghz_devices_end(app->device);
+        app->device = NULL;
+    }
+    subghz_devices_deinit();
+}
+
+/* ---------- WLAN (ESP32 / Marauder) ---------- */
+static int wifi_bar(int rssi, int maxpx) {
+    int v = rssi + 90; /* -90..-30 */
+    if(v < 0) v = 0;
+    if(v > 60) v = 60;
+    return v * maxpx / 60;
+}
+
+static void wifi_rx_cb(FuriHalSerialHandle* handle, FuriHalSerialRxEvent event, void* context) {
+    HaitoAura* app = context;
+    if(event == FuriHalSerialRxEventData) {
+        uint8_t data = furi_hal_serial_async_rx(handle);
+        furi_stream_buffer_send(app->wifi_rx_stream, &data, 1, 0);
+    }
+}
+
+static void wifi_draw(Canvas* canvas, void* model) {
+    WifiModel* m = model;
+    canvas_clear(canvas);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 9, "WLAN");
+    canvas_set_font(canvas, FontSecondary);
+    char hdr[16];
+    snprintf(hdr, sizeof(hdr), "%d Netze", (int)m->count);
+    canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, hdr);
+    canvas_draw_line(canvas, 0, 11, 127, 11);
+    if(!m->esp_seen) {
+        canvas_draw_str(canvas, 2, 26, "ESP32 antwortet nicht.");
+        canvas_draw_str(canvas, 2, 38, "AIO-Board aufgesteckt?");
+        canvas_draw_str(canvas, 2, 50, "Marauder-Firmware aktiv?");
+        return;
+    }
+    if(m->count == 0) {
+        canvas_draw_str(canvas, 2, 30, "Scanne Netze ...");
+        return;
+    }
+    int rows = 6;
+    for(int r = 0; r < rows; r++) {
+        int i = r;
+        if(i >= m->count) break;
+        uint8_t y = 19 + r * 7;
+        char name[14];
+        strncpy(name, m->ssid[i], 13);
+        name[13] = 0;
+        canvas_draw_str(canvas, 2, y, name);
+        const int bx = 80, bw = 32;
+        canvas_draw_frame(canvas, bx, y - 5, bw + 2, 6);
+        int len = wifi_bar(m->rssi[i], bw);
+        if(len > 0) canvas_draw_box(canvas, bx + 1, y - 4, len, 4);
+        char v[6];
+        snprintf(v, sizeof(v), "%d", (int)m->rssi[i]);
+        canvas_draw_str_aligned(canvas, 127, y, AlignRight, AlignBottom, v);
+    }
+}
+
+static int32_t wifi_worker(void* ctx) {
+    HaitoAura* app = ctx;
+    char line[160];
+    size_t pos = 0;
+    while(app->worker_running) {
+        uint8_t b;
+        size_t n = furi_stream_buffer_receive(app->wifi_rx_stream, &b, 1, 50);
+        if(n == 0) continue;
+        if(b == '\n' || b == '\r') {
+            if(pos > 0) {
+                line[pos] = 0;
+                pos = 0;
+                char* e = strstr(line, "ESSID: ");
+                if(e) {
+                    char* ssid = e + 7;
+                    if(*ssid == 0) continue;
+                    int rssi = atoi(line);
+                    with_view_model(
+                        app->wifi_view, WifiModel * m,
+                        {
+                            m->esp_seen = true;
+                            int found = -1;
+                            for(int i = 0; i < m->count; i++)
+                                if(strncmp(m->ssid[i], ssid, WIFI_SSID_LEN) == 0) { found = i; break; }
+                            if(found >= 0) {
+                                m->rssi[found] = (int8_t)rssi;
+                            } else if(m->count < WIFI_MAX) {
+                                strncpy(m->ssid[m->count], ssid, WIFI_SSID_LEN);
+                                m->ssid[m->count][WIFI_SSID_LEN] = 0;
+                                m->rssi[m->count] = (int8_t)rssi;
+                                m->count++;
+                            }
+                        },
+                        true);
+                } else {
+                    with_view_model(app->wifi_view, WifiModel * m, { m->esp_seen = true; }, false);
+                }
+            } else {
+                pos = 0;
+            }
+        } else if(pos < sizeof(line) - 1) {
+            line[pos++] = b;
+        }
+    }
+    return 0;
+}
+
+static void wifi_tx(HaitoAura* app, const char* cmd) {
+    if(app->wifi_serial)
+        furi_hal_serial_tx(app->wifi_serial, (const uint8_t*)cmd, strlen(cmd));
+}
+
+static void wifi_enter(void* ctx) {
+    HaitoAura* app = ctx;
+    with_view_model(app->wifi_view, WifiModel * m, { m->count = 0; m->esp_seen = false; }, true);
+    app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
+    app->wifi_serial = furi_hal_serial_control_acquire(FuriHalSerialIdUsart);
+    if(app->wifi_serial) {
+        furi_hal_serial_init(app->wifi_serial, 115200);
+        furi_hal_serial_async_rx_start(app->wifi_serial, wifi_rx_cb, app, false);
+        wifi_tx(app, "stopscan\n");
+        furi_delay_ms(100);
+        wifi_tx(app, "scanap\n");
+    }
+    app->worker_running = true;
+    app->worker = furi_thread_alloc_ex("haito_aura_wifi", 2048, wifi_worker, app);
+    furi_thread_start(app->worker);
+}
+
+static void wifi_exit(void* ctx) {
+    HaitoAura* app = ctx;
+    if(app->wifi_serial) {
+        wifi_tx(app, "stopscan\n");
+        furi_hal_serial_tx_wait_complete(app->wifi_serial);
+    }
+    worker_stop(app);
+    if(app->wifi_serial) {
+        furi_hal_serial_async_rx_stop(app->wifi_serial);
+        furi_hal_serial_deinit(app->wifi_serial);
+        furi_hal_serial_control_release(app->wifi_serial);
+        app->wifi_serial = NULL;
+    }
+    if(app->wifi_rx_stream) {
+        furi_stream_buffer_free(app->wifi_rx_stream);
+        app->wifi_rx_stream = NULL;
+    }
+}
+
+/* ---------- Platzhalter ---------- */
+static void show_placeholder(HaitoAura* app, const char* modul) {
+    widget_reset(app->widget_placeholder);
+    widget_add_string_element(
+        app->widget_placeholder, 64, 8, AlignCenter, AlignTop, FontPrimary, modul);
+    widget_add_string_element(
+        app->widget_placeholder, 64, 30, AlignCenter, AlignTop, FontSecondary, "Messung folgt");
+    widget_add_string_element(
+        app->widget_placeholder, 64, 44, AlignCenter, AlignTop, FontSecondary, "(Stufe 3)");
+    view_dispatcher_switch_to_view(app->view_dispatcher, ViewPlaceholder);
+}
+
+static void submenu_cb(void* ctx, uint32_t index) {
+    HaitoAura* app = ctx;
+    switch(index) {
+    case ItemSubghz:
+        view_dispatcher_switch_to_view(app->view_dispatcher, ViewSubghz);
+        break;
+    case ItemNrf24:
+        view_dispatcher_switch_to_view(app->view_dispatcher, ViewNrf24);
+        break;
+    case ItemPeil:
+        view_dispatcher_switch_to_view(app->view_dispatcher, ViewPeil);
+        break;
+    case ItemWifi:
+        view_dispatcher_switch_to_view(app->view_dispatcher, ViewWifi);
+        break;
+    case ItemBle:
+        show_placeholder(app, "Bluetooth LE");
+        break;
+    case ItemAbout:
+        view_dispatcher_switch_to_view(app->view_dispatcher, ViewAbout);
+        break;
+    default:
+        break;
+    }
+}
+
+static void build_about(HaitoAura* app) {
+    widget_add_string_element(
+        app->widget_about, 64, 6, AlignCenter, AlignTop, FontPrimary, "[haito] aura");
+    widget_add_string_element(
+        app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, "Funkfeld sichtbar machen");
+    widget_add_string_element(
+        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.6  -  haito.ch");
+    widget_add_string_element(
+        app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, "Nur eigenes Netz/Freigabe");
+}
+
+static HaitoAura* app_alloc(void) {
+    HaitoAura* app = malloc(sizeof(HaitoAura));
+    app->worker = NULL;
+    app->worker_running = false;
+    app->device = NULL;
+
+    Gui* gui = furi_record_open(RECORD_GUI);
+    app->view_dispatcher = view_dispatcher_alloc();
+    view_dispatcher_attach_to_gui(app->view_dispatcher, gui, ViewDispatcherTypeFullscreen);
+
+    app->submenu = submenu_alloc();
+    submenu_set_header(app->submenu, "[haito] aura");
+    submenu_add_item(app->submenu, "Sub-GHz 433/868", ItemSubghz, submenu_cb, app);
+    submenu_add_item(app->submenu, "2.4 GHz (NRF24)", ItemNrf24, submenu_cb, app);
+    submenu_add_item(app->submenu, "Peilen (Sub-GHz)", ItemPeil, submenu_cb, app);
+    submenu_add_item(app->submenu, "WLAN (ESP32)", ItemWifi, submenu_cb, app);
+    submenu_add_item(app->submenu, "Bluetooth LE", ItemBle, submenu_cb, app);
+    submenu_add_item(app->submenu, "Info", ItemAbout, submenu_cb, app);
+    view_set_previous_callback(submenu_get_view(app->submenu), cb_exit);
+    view_dispatcher_add_view(app->view_dispatcher, ViewSubmenu, submenu_get_view(app->submenu));
+
+    app->subghz_view = view_alloc();
+    view_allocate_model(app->subghz_view, ViewModelTypeLocking, sizeof(SubghzModel));
+    view_set_context(app->subghz_view, app);
+    view_set_draw_callback(app->subghz_view, subghz_draw);
+    view_set_enter_callback(app->subghz_view, subghz_enter);
+    view_set_exit_callback(app->subghz_view, subghz_exit);
+    view_set_previous_callback(app->subghz_view, cb_back_submenu);
+    view_dispatcher_add_view(app->view_dispatcher, ViewSubghz, app->subghz_view);
+
+    app->nrf24_view = view_alloc();
+    view_allocate_model(app->nrf24_view, ViewModelTypeLocking, sizeof(Nrf24Model));
+    view_set_context(app->nrf24_view, app);
+    view_set_draw_callback(app->nrf24_view, nrf24_draw);
+    view_set_enter_callback(app->nrf24_view, nrf24_enter);
+    view_set_exit_callback(app->nrf24_view, nrf24_exit);
+    view_set_previous_callback(app->nrf24_view, cb_back_submenu);
+    view_dispatcher_add_view(app->view_dispatcher, ViewNrf24, app->nrf24_view);
+
+    app->peil_view = view_alloc();
+    view_allocate_model(app->peil_view, ViewModelTypeLocking, sizeof(PeilModel));
+    view_set_context(app->peil_view, app);
+    view_set_draw_callback(app->peil_view, peil_draw);
+    view_set_input_callback(app->peil_view, peil_input);
+    view_set_enter_callback(app->peil_view, peil_enter);
+    view_set_exit_callback(app->peil_view, peil_exit);
+    view_set_previous_callback(app->peil_view, cb_back_submenu);
+    view_dispatcher_add_view(app->view_dispatcher, ViewPeil, app->peil_view);
+
+    app->wifi_view = view_alloc();
+    view_allocate_model(app->wifi_view, ViewModelTypeLocking, sizeof(WifiModel));
+    view_set_context(app->wifi_view, app);
+    view_set_draw_callback(app->wifi_view, wifi_draw);
+    view_set_enter_callback(app->wifi_view, wifi_enter);
+    view_set_exit_callback(app->wifi_view, wifi_exit);
+    view_set_previous_callback(app->wifi_view, cb_back_submenu);
+    view_dispatcher_add_view(app->view_dispatcher, ViewWifi, app->wifi_view);
+
+    app->widget_placeholder = widget_alloc();
+    view_set_previous_callback(widget_get_view(app->widget_placeholder), cb_back_submenu);
+    view_dispatcher_add_view(app->view_dispatcher, ViewPlaceholder, widget_get_view(app->widget_placeholder));
+
+    app->widget_about = widget_alloc();
+    build_about(app);
+    view_set_previous_callback(widget_get_view(app->widget_about), cb_back_submenu);
+    view_dispatcher_add_view(app->view_dispatcher, ViewAbout, widget_get_view(app->widget_about));
+
+    return app;
+}
+
+static void app_free(HaitoAura* app) {
+    view_dispatcher_remove_view(app->view_dispatcher, ViewSubmenu);
+    view_dispatcher_remove_view(app->view_dispatcher, ViewSubghz);
+    view_dispatcher_remove_view(app->view_dispatcher, ViewNrf24);
+    view_dispatcher_remove_view(app->view_dispatcher, ViewPeil);
+    view_dispatcher_remove_view(app->view_dispatcher, ViewWifi);
+    view_dispatcher_remove_view(app->view_dispatcher, ViewPlaceholder);
+    view_dispatcher_remove_view(app->view_dispatcher, ViewAbout);
+    submenu_free(app->submenu);
+    view_free(app->subghz_view);
+    view_free(app->nrf24_view);
+    view_free(app->peil_view);
+    view_free(app->wifi_view);
+    widget_free(app->widget_placeholder);
+    widget_free(app->widget_about);
+    view_dispatcher_free(app->view_dispatcher);
+    furi_record_close(RECORD_GUI);
+    free(app);
+}
+
+int32_t haito_aura_app(void* p) {
+    UNUSED(p);
+    HaitoAura* app = app_alloc();
+    view_dispatcher_switch_to_view(app->view_dispatcher, ViewSubmenu);
+    view_dispatcher_run(app->view_dispatcher);
+    app_free(app);
+    return 0;
+}

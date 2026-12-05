@@ -1,0 +1,14 @@
+App(
+    appid="haito_aura",
+    name="[haito] aura",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="haito_aura_app",
+    stack_size=4 * 1024,
+    fap_category="Tools",
+    fap_icon="haito_aura.png",
+    fap_version="0.6",
+    fap_description="Macht dein Funkfeld sichtbar. RF-Hygiene-Scanner von [haito].",
+    fap_author="[haito]",
+    fap_weburl="https://haito.ch",
+    requires=["gui"],
+)
