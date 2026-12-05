@@ -9,6 +9,7 @@
 #include <gui/modules/widget.h>
 #include <input/input.h>
 #include <lib/subghz/devices/devices.h>
+#include <momentum/settings.h>
 
 #define TAG "haito_aura"
 
@@ -22,8 +23,11 @@ static const uint32_t haito_aura_freqs[] = {
 
 /* ===== NRF24 (2.4 GHz) ueber externen SPI ===== */
 #define NRF_CH_COUNT 126
-#define NRF_SPI (&furi_hal_spi_bus_handle_external)
+#define NRF_SPI nrf_spi
 #define NRF_CE (&gpio_ext_pb2)
+/* Aktiver SPI-Handle: CSN an Pin 4 (PA4) oder Pin 7 (PC3), siehe nrf_open() */
+static const FuriHalSpiBusHandle* nrf_spi = NULL;
+static bool nrf_otg_by_app = false;
 #define NRF_REG_CONFIG 0x00
 #define NRF_REG_EN_AA 0x01
 #define NRF_REG_RF_CH 0x05
@@ -258,8 +262,6 @@ static void subghz_exit(void* ctx) {
         subghz_devices_sleep(app->device);
         subghz_devices_end(app->device);
         app->device = NULL;
-    app->wifi_serial = NULL;
-    app->wifi_rx_stream = NULL;
     }
     subghz_devices_deinit();
 }
@@ -284,18 +286,63 @@ static bool nrf_present(void) {
     nrf_write_reg(NRF_REG_RF_CH, 0x53);
     return nrf_read_reg(NRF_REG_RF_CH) == 0x53;
 }
-static void nrf_init(void) {
+/* Probiert einen SPI-Handle. Der CS-Pin des anderen Steckplatzes wird
+ * dabei high gehalten, damit kein zweites Modul am Bus antwortet. */
+static bool nrf_try_bus(const FuriHalSpiBusHandle* bus, const GpioPin* other_cs) {
+    furi_hal_gpio_init_simple(other_cs, GpioModeOutputPushPull);
+    furi_hal_gpio_write(other_cs, true);
+    furi_hal_spi_bus_handle_init(bus); /* ohne Init bleibt CSN unbeschaltet */
+    nrf_spi = bus;
+    furi_delay_ms(2);
+    if(nrf_present()) return true;
+    furi_hal_spi_bus_handle_deinit(bus);
+    furi_hal_gpio_init_simple(other_cs, GpioModeAnalog);
+    nrf_spi = NULL;
+    return false;
+}
+static void nrf_deinit(void) {
+    if(nrf_spi) {
+        nrf_write_reg(NRF_REG_CONFIG, 0x00); /* power down */
+        furi_hal_spi_bus_handle_deinit(nrf_spi);
+        nrf_spi = NULL;
+    }
+    furi_hal_gpio_write(NRF_CE, false);
+    furi_hal_gpio_init(NRF_CE, GpioModeAnalog, GpioPullNo, GpioSpeedLow);
+    furi_hal_gpio_init_simple(&gpio_ext_pa4, GpioModeAnalog);
+    furi_hal_gpio_init_simple(&gpio_ext_pc3, GpioModeAnalog);
+    if(nrf_otg_by_app) {
+        furi_hal_power_disable_otg();
+        nrf_otg_by_app = false;
+    }
+}
+/* Sucht das NRF24 an beiden ueblichen CSN-Pins, zuerst am Pin aus den
+ * Momentum-Einstellungen (GPIO > SPI NRF24). Gibt true zurueck, wenn gefunden. */
+static bool nrf_init(void) {
+    if(!furi_hal_power_is_otg_enabled()) {
+        furi_hal_power_enable_otg(); /* 5 V an Pin 1 fuer das Erweiterungsboard */
+        nrf_otg_by_app = true;
+        furi_delay_ms(50);
+    }
     furi_hal_gpio_init(NRF_CE, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
     furi_hal_gpio_write(NRF_CE, false);
+    furi_delay_ms(5);
+
+    bool extra_first = momentum_settings.spi_nrf24_handle == SpiExtra;
+    bool found;
+    if(extra_first) {
+        found = nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4) ||
+                nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3);
+    } else {
+        found = nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3) ||
+                nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4);
+    }
+    if(!found) return false;
+
     nrf_write_reg(NRF_REG_EN_AA, 0x00);
     nrf_write_reg(NRF_REG_RF_SETUP, 0x06); /* 1 Mbps, 0 dBm */
     nrf_write_reg(NRF_REG_CONFIG, 0x73); /* IRQ maskiert, PWR_UP, PRX */
     furi_delay_ms(2);
-}
-static void nrf_deinit(void) {
-    nrf_write_reg(NRF_REG_CONFIG, 0x00); /* power down */
-    furi_hal_gpio_write(NRF_CE, false);
-    furi_hal_gpio_init(NRF_CE, GpioModeAnalog, GpioPullNo, GpioSpeedLow);
+    return true;
 }
 static int nrf_scan_channel(uint8_t ch) {
     furi_hal_gpio_write(NRF_CE, false);
@@ -362,8 +409,7 @@ static int32_t nrf24_worker(void* ctx) {
 
 static void nrf24_enter(void* ctx) {
     HaitoAura* app = ctx;
-    nrf_init();
-    bool ok = nrf_present();
+    bool ok = nrf_init();
     with_view_model(
         app->nrf24_view,
         Nrf24Model * m,
@@ -520,6 +566,32 @@ static void peil_exit(void* ctx) {
 }
 
 /* ---------- WLAN (ESP32 / Marauder) ---------- */
+#define WIFI_RSSI_UNKNOWN (-128)
+
+/* Marauder liefert die Signalstaerke je nach Version als "-67 Ch: 6 ... ESSID: x"
+ * oder als "RSSI: <x> ...", wobei <x> in manchen Versionen (u. a. 0.13.9) ein
+ * rohes Byte statt einer Zahl ist (Marauder-Issue #533). Beides wird erkannt. */
+static int wifi_parse_rssi(const char* line, const char* end) {
+    const char* r = strstr(line, "RSSI:");
+    if(r && r < end) {
+        const char* p = r + 5;
+        if(*p == ' ') p++;
+        if(*p == '-' && p[1] >= '0' && p[1] <= '9') {
+            int v = atoi(p);
+            if(v < 0 && v > WIFI_RSSI_UNKNOWN) return v;
+        } else if((uint8_t)*p >= 0x80) {
+            return (int)(int8_t)(uint8_t)*p;
+        }
+    }
+    for(const char* p = line; p < end; p++) {
+        if(*p == '-' && p[1] >= '0' && p[1] <= '9') {
+            int v = atoi(p);
+            if(v < 0 && v > WIFI_RSSI_UNKNOWN) return v;
+        }
+    }
+    return WIFI_RSSI_UNKNOWN;
+}
+
 static int wifi_bar(int rssi, int maxpx) {
     int v = rssi + 90; /* -90..-30 */
     if(v < 0) v = 0;
@@ -569,7 +641,10 @@ static void wifi_draw(Canvas* canvas, void* model) {
         int len = wifi_bar(m->rssi[i], bw);
         if(len > 0) canvas_draw_box(canvas, bx + 1, y - 4, len, 4);
         char v[6];
-        snprintf(v, sizeof(v), "%d", (int)m->rssi[i]);
+        if(m->rssi[i] == WIFI_RSSI_UNKNOWN)
+            snprintf(v, sizeof(v), "?");
+        else
+            snprintf(v, sizeof(v), "%d", (int)m->rssi[i]);
         canvas_draw_str_aligned(canvas, 127, y, AlignRight, AlignBottom, v);
     }
 }
@@ -590,7 +665,7 @@ static int32_t wifi_worker(void* ctx) {
                 if(e) {
                     char* ssid = e + 7;
                     if(*ssid == 0) continue;
-                    int rssi = atoi(line);
+                    int rssi = wifi_parse_rssi(line, e);
                     with_view_model(
                         app->wifi_view, WifiModel * m,
                         {
@@ -599,7 +674,7 @@ static int32_t wifi_worker(void* ctx) {
                             for(int i = 0; i < m->count; i++)
                                 if(strncmp(m->ssid[i], ssid, WIFI_SSID_LEN) == 0) { found = i; break; }
                             if(found >= 0) {
-                                m->rssi[found] = (int8_t)rssi;
+                                if(rssi != WIFI_RSSI_UNKNOWN) m->rssi[found] = (int8_t)rssi;
                             } else if(m->count < WIFI_MAX) {
                                 strncpy(m->ssid[m->count], ssid, WIFI_SSID_LEN);
                                 m->ssid[m->count][WIFI_SSID_LEN] = 0;
@@ -630,7 +705,7 @@ static void wifi_enter(void* ctx) {
     HaitoAura* app = ctx;
     with_view_model(app->wifi_view, WifiModel * m, { m->count = 0; m->esp_seen = false; }, true);
     app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
-    app->wifi_serial = furi_hal_serial_control_acquire(FuriHalSerialIdUsart);
+    app->wifi_serial = furi_hal_serial_control_acquire(momentum_settings.uart_esp_channel);
     if(app->wifi_serial) {
         furi_hal_serial_init(app->wifi_serial, 115200);
         furi_hal_serial_async_rx_start(app->wifi_serial, wifi_rx_cb, app, false);
