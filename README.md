@@ -13,7 +13,7 @@ aura listens and displays. It shows where something is transmitting and how stro
 | Sub-GHz 433/868 | Activity on seven fixed frequencies, relative to a noise floor the app learns by itself. Header shows `ruhig` (quiet) or `aktiv!`. | Internal CC1101 | Tested on a Flipper Zero |
 | 2.4 GHz (NRF24) | Spectrum across 126 channels, 2400 to 2525 MHz, with markers for Wi-Fi channels 1, 6 and 11. | NRF24L01+ on the external SPI bus | Not working yet: the NRF24 on an AIO V1.4 board is not detected |
 | Peilen (Sub-GHz) | Signal locator for one frequency: large level bar with peak hold, value in dBm, vibration that pulses faster as the signal gets stronger, optional tone that rises in pitch. | Internal CC1101 | Tested on a Flipper Zero |
-| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board |
+| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board: networks are found, but signal strength still shows 0 |
 | Bluetooth LE | Placeholder | | Planned |
 | Info | Version and short notice | | |
 
@@ -74,6 +74,7 @@ Two small Python scripts copy and check the app over USB. They need `pyserial` a
 
 - Bluetooth LE module
 - Fix NRF24 detection on the AIO V1.4 board
+- Show Wi-Fi signal strength (the RSSI from Marauder is not read correctly yet)
 - Log measurements to the SD card
 
 ## Responsible use
