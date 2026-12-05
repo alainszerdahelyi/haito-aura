@@ -388,6 +388,8 @@ static int32_t nrf24_worker(void* ctx) {
     while(app->worker_running) {
         for(int ch = 0; ch < NRF_CH_COUNT && app->worker_running; ch++) {
             int rpd = nrf_scan_channel((uint8_t)ch);
+            /* kurz abgeben, sonst kommen Menue und Zurueck-Taste nicht mehr dran */
+            if((ch & 0x0F) == 0x0F) furi_delay_ms(1);
             with_view_model(
                 app->nrf24_view,
                 Nrf24Model * m,
@@ -403,6 +405,7 @@ static int32_t nrf24_worker(void* ctx) {
                 false);
         }
         with_view_model(app->nrf24_view, Nrf24Model * m, { m->sweeps++; }, true);
+        furi_delay_ms(15);
     }
     return 0;
 }
