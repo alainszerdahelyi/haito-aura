@@ -27,7 +27,25 @@ static const uint32_t haito_aura_freqs[] = {
 #define NRF_CE (&gpio_ext_pb2)
 /* Aktiver SPI-Handle: CSN an Pin 4 (PA4) oder Pin 7 (PC3), siehe nrf_open() */
 static const FuriHalSpiBusHandle* nrf_spi = NULL;
-static bool nrf_otg_by_app = false;
+
+/* 5 V an Pin 1 fuer Erweiterungsboards. Nur ausschalten, was aura selbst
+ * eingeschaltet hat. Mehrere Versuche, wie in der Marauder-Begleit-App. */
+static bool otg_by_app = false;
+static void aura_5v_on(void) {
+    if(furi_hal_power_is_otg_enabled()) return;
+    for(int i = 0; i < 5 && !furi_hal_power_is_otg_enabled(); i++) {
+        furi_hal_power_enable_otg();
+        furi_delay_ms(10);
+    }
+    otg_by_app = furi_hal_power_is_otg_enabled();
+    furi_delay_ms(50);
+}
+static void aura_5v_off(void) {
+    if(otg_by_app) {
+        furi_hal_power_disable_otg();
+        otg_by_app = false;
+    }
+}
 #define NRF_REG_CONFIG 0x00
 #define NRF_REG_EN_AA 0x01
 #define NRF_REG_RF_CH 0x05
@@ -310,19 +328,12 @@ static void nrf_deinit(void) {
     furi_hal_gpio_init(NRF_CE, GpioModeAnalog, GpioPullNo, GpioSpeedLow);
     furi_hal_gpio_init_simple(&gpio_ext_pa4, GpioModeAnalog);
     furi_hal_gpio_init_simple(&gpio_ext_pc3, GpioModeAnalog);
-    if(nrf_otg_by_app) {
-        furi_hal_power_disable_otg();
-        nrf_otg_by_app = false;
-    }
+    aura_5v_off();
 }
 /* Sucht das NRF24 an beiden ueblichen CSN-Pins, zuerst am Pin aus den
  * Momentum-Einstellungen (GPIO > SPI NRF24). Gibt true zurueck, wenn gefunden. */
 static bool nrf_init(void) {
-    if(!furi_hal_power_is_otg_enabled()) {
-        furi_hal_power_enable_otg(); /* 5 V an Pin 1 fuer das Erweiterungsboard */
-        nrf_otg_by_app = true;
-        furi_delay_ms(50);
-    }
+    aura_5v_on();
     furi_hal_gpio_init(NRF_CE, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
     furi_hal_gpio_write(NRF_CE, false);
     furi_delay_ms(5);
@@ -656,7 +667,15 @@ static int32_t wifi_worker(void* ctx) {
     HaitoAura* app = ctx;
     char line[160];
     size_t pos = 0;
+    uint32_t kick = furi_get_tick();
+    bool got_ap = false;
     while(app->worker_running) {
+        /* Ein frisch eingeschaltetes ESP32 braucht Zeit zum Booten und
+         * verpasst den ersten Befehl: Scan anstossen, bis Netze kommen. */
+        if(!got_ap && app->wifi_serial && furi_get_tick() - kick > 3000) {
+            furi_hal_serial_tx(app->wifi_serial, (const uint8_t*)"scanap\n", 7);
+            kick = furi_get_tick();
+        }
         uint8_t b;
         size_t n = furi_stream_buffer_receive(app->wifi_rx_stream, &b, 1, 50);
         if(n == 0) continue;
@@ -668,6 +687,7 @@ static int32_t wifi_worker(void* ctx) {
                 if(e) {
                     char* ssid = e + 7;
                     if(*ssid == 0) continue;
+                    got_ap = true;
                     int rssi = wifi_parse_rssi(line, e);
                     with_view_model(
                         app->wifi_view, WifiModel * m,
@@ -707,6 +727,7 @@ static void wifi_tx(HaitoAura* app, const char* cmd) {
 static void wifi_enter(void* ctx) {
     HaitoAura* app = ctx;
     with_view_model(app->wifi_view, WifiModel * m, { m->count = 0; m->esp_seen = false; }, true);
+    aura_5v_on();
     app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
     app->wifi_serial = furi_hal_serial_control_acquire(momentum_settings.uart_esp_channel);
     if(app->wifi_serial) {
@@ -738,6 +759,7 @@ static void wifi_exit(void* ctx) {
         furi_stream_buffer_free(app->wifi_rx_stream);
         app->wifi_rx_stream = NULL;
     }
+    aura_5v_off();
 }
 
 /* ---------- Platzhalter ---------- */
