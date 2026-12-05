@@ -4,29 +4,29 @@ Flipper Zero app that shows the radio activity around you. A defensive RF hygien
 
 aura listens and displays. It shows where something is transmitting and how strong it is. It does not identify devices. The CC1101 and the NRF24 are used in receive mode only, and the WLAN module asks the ESP32's Marauder firmware for an access point scan. aura never jams, replays or connects to anything.
 
-**Status:** v0.6, work in progress. The on-device interface is in German.
+**Status:** v0.7. Sub-GHz, 2.4 GHz, signal locator and Wi-Fi are tested on a Flipper Zero with an AIO V1.4 board. Bluetooth LE is planned. The on-device interface is in German.
 
 ## Modules
 
 | Menu entry | What you see | Radio used | Status |
 | --- | --- | --- | --- |
 | Sub-GHz 433/868 | Activity on seven fixed frequencies, relative to a noise floor the app learns by itself. Header shows `ruhig` (quiet) or `aktiv!`. | Internal CC1101 | Tested on a Flipper Zero |
-| 2.4 GHz (NRF24) | Spectrum across 126 channels, 2400 to 2525 MHz, with markers for Wi-Fi channels 1, 6 and 11. | NRF24L01+ on the external SPI bus | Not working yet: the NRF24 on an AIO V1.4 board is not detected |
+| 2.4 GHz (NRF24) | Spectrum across 126 channels, 2400 to 2525 MHz, with markers for Wi-Fi channels 1, 6 and 11. | NRF24L01+ on the external SPI bus | Tested on a Flipper Zero with an AIO V1.4 board |
 | Peilen (Sub-GHz) | Signal locator for one frequency: large level bar with peak hold, value in dBm, vibration that pulses faster as the signal gets stronger, optional tone that rises in pitch. | Internal CC1101 | Tested on a Flipper Zero |
-| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board: networks are found, but signal strength still shows 0 |
+| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board |
 | Bluetooth LE | Placeholder | | Planned |
 | Info | Version and short notice | | |
 
 ### Details
 
 - **Sub-GHz frequencies:** 433.42, 433.92, 434.42, 434.775, 868.35, 868.95 and 869.85 MHz. A frequency is flagged as active when it rises more than 8 dB above its learned noise floor.
-- **2.4 GHz:** uses the NRF24's received power detector, one bit per channel, and builds the bars from repeated sweeps. CE is expected on pin PB2.
+- **2.4 GHz:** uses the NRF24's received power detector, one bit per channel, and builds the bars from repeated sweeps. CE is on pin 6 (PB2). CSN is looked for on pin 4 (PA4) and pin 7 (PC3), starting with the pin set in Momentum under GPIO > SPI NRF24. If 5 V on GPIO is off, aura switches it on while scanning and off again afterwards.
 - **Peilen:** Left and Right change the frequency, OK switches the tone on or off.
-- **WLAN:** sends `scanap` to the Marauder firmware at 115200 baud, reads the `ESSID:` lines it returns, and sends `stopscan` on exit.
+- **WLAN:** sends `scanap` to the Marauder firmware at 115200 baud on the UART set in Momentum, reads the `ESSID:` lines it returns, and sends `stopscan` on exit. The signal strength is read from both output formats Marauder uses, including versions that send it as a raw byte. If no value can be read, aura shows `?`.
 
 ## Hardware
 
-- Flipper Zero running [Momentum firmware](https://github.com/Next-Flip/Momentum-Firmware). Built against release `mntm-012` (target 7, API 87.1).
+- Flipper Zero running [Momentum firmware](https://github.com/Next-Flip/Momentum-Firmware). Tested on release `mntm-011` (target 7, API 86.0). The code also builds against `mntm-012` (API 87.1); build against the SDK of the firmware on your Flipper, otherwise the app will not start.
 - For the 2.4 GHz and WLAN modules: an expansion board with an NRF24L01+ and an ESP32 running Marauder. Development uses an AIO V1.4 board.
 
 The two Sub-GHz modules need no extra hardware.
@@ -38,9 +38,9 @@ The app is a regular external app (`.fap`) and builds with [ufbt](https://github
 ```sh
 pip install ufbt
 
-# Momentum SDK for release mntm-012
-curl -LO https://github.com/Next-Flip/Momentum-Firmware/releases/download/mntm-012/flipper-z-f7-sdk-mntm-012.zip
-ufbt update --local=flipper-z-f7-sdk-mntm-012.zip --hw-target=f7
+# Momentum SDK for release mntm-011
+curl -LO https://github.com/Next-Flip/Momentum-Firmware/releases/download/mntm-011/flipper-z-f7-sdk-mntm-011.zip
+ufbt update --local=flipper-z-f7-sdk-mntm-011.zip --hw-target=f7
 
 # in the project folder
 ufbt
@@ -73,8 +73,6 @@ Two small Python scripts copy and check the app over USB. They need `pyserial` a
 ## Roadmap
 
 - Bluetooth LE module
-- Fix NRF24 detection on the AIO V1.4 board
-- Show Wi-Fi signal strength (the RSSI from Marauder is not read correctly yet)
 - Log measurements to the SD card
 
 ## Responsible use

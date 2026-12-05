@@ -639,7 +639,7 @@ static void wifi_draw(Canvas* canvas, void* model) {
         strncpy(name, m->ssid[i], 13);
         name[13] = 0;
         canvas_draw_str(canvas, 2, y, name);
-        const int bx = 80, bw = 32;
+        const int bx = 80, bw = 24; /* Platz fuer den dBm-Wert rechts */
         canvas_draw_frame(canvas, bx, y - 5, bw + 2, 6);
         int len = wifi_bar(m->rssi[i], bw);
         if(len > 0) canvas_draw_box(canvas, bx + 1, y - 4, len, 4);
@@ -784,7 +784,7 @@ static void build_about(HaitoAura* app) {
     widget_add_string_element(
         app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, "Funkfeld sichtbar machen");
     widget_add_string_element(
-        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.6  -  haito.ch");
+        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.7  -  haito.ch");
     widget_add_string_element(
         app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, "Nur eigenes Netz/Freigabe");
 }
