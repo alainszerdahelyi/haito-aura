@@ -13,7 +13,7 @@ aura listens and displays. It shows where something is transmitting and how stro
 | Sub-GHz 433/868 | Activity on seven fixed frequencies, relative to a noise floor the app learns by itself. Header shows `ruhig` (quiet) or `aktiv!`. | Internal CC1101 | Tested on a Flipper Zero |
 | 2.4 GHz (NRF24) | Spectrum across 126 channels, 2400 to 2525 MHz, with markers for Wi-Fi channels 1, 6 and 11. | NRF24L01+ on the external SPI bus | Tested on a Flipper Zero with an AIO V1.4 board |
 | Peilen (Sub-GHz) | Signal locator for one frequency: large level bar with peak hold, value in dBm, vibration that pulses faster as the signal gets stronger, optional tone that rises in pitch. | Internal CC1101 | Tested on a Flipper Zero |
-| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board |
+| WLAN (ESP32) | List of access points with signal strength, up to 24 networks, six on screen. | ESP32 with Marauder firmware over UART | Tested on a Flipper Zero with an AIO V1.4 board and with the official Wi-Fi devboard |
 | Bluetooth LE | Placeholder | | Planned |
 | Info | Version and short notice | | |
 
@@ -28,6 +28,7 @@ aura listens and displays. It shows where something is transmitting and how stro
 
 - Flipper Zero running [Momentum firmware](https://github.com/Next-Flip/Momentum-Firmware). Tested on release `mntm-011` (target 7, API 86.0). The code also builds against `mntm-012` (API 87.1); build against the SDK of the firmware on your Flipper, otherwise the app will not start.
 - For the 2.4 GHz and WLAN modules: an expansion board with an NRF24L01+ and an ESP32 running Marauder. Development uses an AIO V1.4 board.
+- The WLAN module also works with the official Flipper Zero Wi-Fi devboard (ESP32-S2). It needs Marauder instead of the factory firmware; in Momentum, use GPIO > ESP > ESP Flasher > Quick Flash > Flipper WiFi Devboard > Marauder. Tested with Marauder v1.7.1.
 
 The two Sub-GHz modules need no extra hardware.
 
