@@ -204,6 +204,15 @@ static int delta_len(float delta, int maxpx) {
     return (int)(v * maxpx);
 }
 
+/* Misc-Fixed 4x6, numbers only, from the u8g2 library (public domain font).
+ * Used for the frequency labels, so seven rows fit with a gap between them. */
+static const uint8_t aura_font_4x6_tn[154] =
+    "\22\0\2\2\2\3\2\4\4\3\6\0\377\5\377\5\377\0\0\0\0\0} \4\300f*\7WdR"
+    "\265\32+\10W\344bZ\61\1,\6\312\343\24\0-\5Ge\6.\5ed\2/\7Wd\253\62"
+    "\2\60\10W\344\252\241*\0\61\7W\344\222\254\6\62\7W\344\232)\15\63\10Wdf\312`\1\64"
+    "\10Wd\222\32\261\0\65\10WdF\324`\1\66\7W\344\246j\1\67\10Wdf*#\0\70\7"
+    "W\344Vk\1\71\7W\344Zr\1:\6qdb\0\0\0\0\4\377\377\0";
+
 static void subghz_draw(Canvas* canvas, void* model) {
     SubghzModel* m = model;
     canvas_clear(canvas);
@@ -220,7 +229,8 @@ static void subghz_draw(Canvas* canvas, void* model) {
         canvas_draw_str(canvas, 2, 34, L("CC1101 not ready", "CC1101 nicht bereit"));
         return;
     }
-    const int bx = 46, bw = 74;
+    const int bx = 28, bw = 96;
+    canvas_set_custom_u8g2_font(canvas, aura_font_4x6_tn);
     for(size_t i = 0; i < FREQ_COUNT; i++) {
         uint8_t y = 19 + i * 7;
         bool act = m->active[i] > 0;
@@ -731,7 +741,9 @@ static void wifi_draw(Canvas* canvas, void* model) {
             hdr, sizeof(hdr), "%d-%d/%d %s", first + 1, first + WIFI_ROWS, (int)m->count,
             L("networks", "Netze"));
     else
-        snprintf(hdr, sizeof(hdr), "%d %s", (int)m->count, L("networks", "Netze"));
+        snprintf(
+            hdr, sizeof(hdr), "%d %s", (int)m->count,
+            m->count == 1 ? L("network", "Netz") : L("networks", "Netze"));
     canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, hdr);
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->esp_seen) {
@@ -747,7 +759,7 @@ static void wifi_draw(Canvas* canvas, void* model) {
     for(int r = 0; r < WIFI_ROWS; r++) {
         int i = first + r;
         if(i >= m->count) break;
-        uint8_t y = 19 + r * 7;
+        uint8_t y = 19 + r * 8;
         char name[14];
         strncpy(name, m->ssid[i], 13);
         name[13] = 0;
