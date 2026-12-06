@@ -340,14 +340,20 @@ static bool nrf_init(void) {
     furi_hal_gpio_write(NRF_CE, false);
     furi_delay_ms(5);
 
+    /* Das NRF24 braucht nach dem Einschalten bis zu 100 ms Power-on-Reset.
+     * Ohne USB schaltet aura die 5 V erst hier ein, darum bis ca. 600 ms
+     * lang wiederholt suchen statt nur einmal. */
     bool extra_first = momentum_settings.spi_nrf24_handle == SpiExtra;
-    bool found;
-    if(extra_first) {
-        found = nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4) ||
-                nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3);
-    } else {
-        found = nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3) ||
-                nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4);
+    bool found = false;
+    for(int attempt = 0; attempt < 12 && !found; attempt++) {
+        if(attempt) furi_delay_ms(50);
+        if(extra_first) {
+            found = nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4) ||
+                    nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3);
+        } else {
+            found = nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3) ||
+                    nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4);
+        }
     }
     if(!found) return false;
 
@@ -856,7 +862,7 @@ static void build_about(HaitoAura* app) {
     widget_add_string_element(
         app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, "Funkfeld sichtbar machen");
     widget_add_string_element(
-        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.8  -  haito.ch");
+        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.8.1  -  haito.ch");
     widget_add_string_element(
         app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, "Nur eigenes Netz/Freigabe");
 }
