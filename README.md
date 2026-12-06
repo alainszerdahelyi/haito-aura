@@ -19,6 +19,17 @@ aura listens and displays. It shows where something is transmitting and how stro
 | Bluetooth LE | Placeholder | | Planned |
 | Info | Version and short notice | | |
 
+### On a real device
+
+<p>
+<img src="docs/device/aura-menu.webp" width="49%" alt="aura main menu on a Flipper Zero with the AIO board V1.4">
+<img src="docs/device/aura-subghz.webp" width="49%" alt="Sub-GHz scan, seven frequencies, status quiet">
+<img src="docs/device/aura-peilen.webp" width="49%" alt="Signal locator on 433.42 MHz at -92 dBm">
+<img src="docs/device/aura-wlan.webp" width="49%" alt="Wi-Fi list sorted by signal strength, network names blurred">
+</p>
+
+Main menu, Sub-GHz scan, signal locator and Wi-Fi list. The network names in the last photo are blurred.
+
 ### Details
 
 - **Sub-GHz frequencies:** 433.42, 433.92, 434.42, 434.775, 868.35, 868.95 and 869.85 MHz. A frequency is flagged as active when it rises more than 8 dB above its learned noise floor.
