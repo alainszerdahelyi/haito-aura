@@ -9,7 +9,45 @@
 #include <gui/modules/widget.h>
 #include <input/input.h>
 #include <lib/subghz/devices/devices.h>
+#include <storage/storage.h>
+
+/* Momentum firmware exposes the NRF24 CS pin and the ESP32 UART as settings.
+ * On the official firmware aura uses the defaults and probes both CS pins. */
+#if __has_include(<momentum/settings.h>)
 #include <momentum/settings.h>
+#define AURA_MOMENTUM 1
+#else
+#define AURA_MOMENTUM 0
+#endif
+
+#define AURA_VERSION "v0.9"
+
+/* ===== Language: 0 = English, 1 = German. Stored on the SD card. ===== */
+static uint8_t aura_lang = 0;
+#define L(en, de) (aura_lang ? (de) : (en))
+#define AURA_LANG_FILE APP_DATA_PATH("lang.txt")
+static void aura_lang_load(void) {
+    Storage* st = furi_record_open(RECORD_STORAGE);
+    File* f = storage_file_alloc(st);
+    char c = 'e';
+    if(storage_file_open(f, AURA_LANG_FILE, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        storage_file_read(f, &c, 1);
+    }
+    storage_file_close(f);
+    storage_file_free(f);
+    furi_record_close(RECORD_STORAGE);
+    aura_lang = (c == 'd') ? 1 : 0;
+}
+static void aura_lang_save(void) {
+    Storage* st = furi_record_open(RECORD_STORAGE);
+    File* f = storage_file_alloc(st);
+    if(storage_file_open(f, AURA_LANG_FILE, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        storage_file_write(f, aura_lang ? "de" : "en", 2);
+    }
+    storage_file_close(f);
+    storage_file_free(f);
+    furi_record_close(RECORD_STORAGE);
+}
 
 #define TAG "haito_aura"
 
@@ -27,6 +65,23 @@ static const uint32_t haito_aura_freqs[] = {
 #define NRF_CE (&gpio_ext_pb2)
 /* Aktiver SPI-Handle: CSN an Pin 4 (PA4) oder Pin 7 (PC3), siehe nrf_open() */
 static const FuriHalSpiBusHandle* nrf_spi = NULL;
+/* Second CS pin (pin 7, PC3). Momentum has a ready-made handle for it; on the
+ * official firmware aura copies the external handle and swaps the CS pin. */
+#if AURA_MOMENTUM
+#define NRF_SPI_EXTRA (&furi_hal_spi_bus_handle_external_extra)
+#else
+static FuriHalSpiBusHandle nrf_spi_pc3;
+static bool nrf_spi_pc3_ready = false;
+static const FuriHalSpiBusHandle* nrf_spi_extra(void) {
+    if(!nrf_spi_pc3_ready) {
+        memcpy(&nrf_spi_pc3, &furi_hal_spi_bus_handle_external, sizeof(nrf_spi_pc3));
+        nrf_spi_pc3.cs = &gpio_ext_pc3;
+        nrf_spi_pc3_ready = true;
+    }
+    return &nrf_spi_pc3;
+}
+#define NRF_SPI_EXTRA (nrf_spi_extra())
+#endif
 
 /* 5 V an Pin 1 fuer Erweiterungsboards. Nur ausschalten, was aura selbst
  * eingeschaltet hat. Mehrere Versuche, wie in der Marauder-Begleit-App. */
@@ -69,8 +124,11 @@ typedef enum {
     ItemPeil,
     ItemWifi,
     ItemBle,
+    ItemLang,
     ItemAbout,
 } HaitoAuraItem;
+
+#define EventToggleLang 100
 
 typedef struct {
     float rssi[FREQ_COUNT];
@@ -156,10 +214,11 @@ static void subghz_draw(Canvas* canvas, void* model) {
     bool any = false;
     for(size_t i = 0; i < FREQ_COUNT; i++)
         if(m->active[i] > 0) any = true;
-    canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, any ? "aktiv!" : "ruhig");
+    canvas_draw_str_aligned(
+        canvas, 127, 9, AlignRight, AlignBottom, any ? L("active!", "aktiv!") : L("quiet", "ruhig"));
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->device_ok) {
-        canvas_draw_str(canvas, 2, 34, "CC1101 nicht bereit");
+        canvas_draw_str(canvas, 2, 34, L("CC1101 not ready", "CC1101 nicht bereit"));
         return;
     }
     const int bx = 46, bw = 74;
@@ -343,16 +402,20 @@ static bool nrf_init(void) {
     /* Das NRF24 braucht nach dem Einschalten bis zu 100 ms Power-on-Reset.
      * Ohne USB schaltet aura die 5 V erst hier ein, darum bis ca. 600 ms
      * lang wiederholt suchen statt nur einmal. */
+#if AURA_MOMENTUM
     bool extra_first = momentum_settings.spi_nrf24_handle == SpiExtra;
+#else
+    bool extra_first = false;
+#endif
     bool found = false;
     for(int attempt = 0; attempt < 12 && !found; attempt++) {
         if(attempt) furi_delay_ms(50);
         if(extra_first) {
-            found = nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4) ||
+            found = nrf_try_bus(NRF_SPI_EXTRA, &gpio_ext_pa4) ||
                     nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3);
         } else {
             found = nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3) ||
-                    nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4);
+                    nrf_try_bus(NRF_SPI_EXTRA, &gpio_ext_pa4);
         }
     }
     if(!found) return false;
@@ -382,8 +445,8 @@ static void nrf24_draw(Canvas* canvas, void* model) {
     canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, "NRF24");
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->device_ok) {
-        canvas_draw_str(canvas, 2, 30, "NRF24 nicht gefunden.");
-        canvas_draw_str(canvas, 2, 42, "AIO-Board aufgesteckt?");
+        canvas_draw_str(canvas, 2, 30, L("NRF24 not found.", "NRF24 nicht gefunden."));
+        canvas_draw_str(canvas, 2, 42, L("AIO board attached?", "AIO-Board aufgesteckt?"));
         return;
     }
     const int base = 56;
@@ -458,7 +521,8 @@ static void nrf24_exit(void* ctx) {
 
 /* ---------- Peil-Modus (Sub-GHz) ---------- */
 static const char* peil_typ(uint32_t f) {
-    return (f < 500000000UL) ? "433 MHz: Fernbedienungen" : "868 MHz: Sensoren/Melder";
+    return (f < 500000000UL) ? L("433 MHz: remotes", "433 MHz: Fernbedienungen") :
+                                L("868 MHz: sensors/alarms", "868 MHz: Sensoren/Melder");
 }
 
 static void peil_draw(Canvas* canvas, void* model) {
@@ -490,10 +554,12 @@ static void peil_draw(Canvas* canvas, void* model) {
         canvas_draw_str(canvas, 52, 63, "dBm");
     } else {
         canvas_set_font(canvas, FontSecondary);
-        canvas_draw_str(canvas, 2, 60, "kein Signal");
+        canvas_draw_str(canvas, 2, 60, L("no signal", "kein Signal"));
     }
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str_aligned(canvas, 126, 63, AlignRight, AlignBottom, m->sound ? "Ton an" : "Ton aus");
+    canvas_draw_str_aligned(
+        canvas, 126, 63, AlignRight, AlignBottom,
+        m->sound ? L("Tone on", "Ton an") : L("Tone off", "Ton aus"));
 }
 
 static bool peil_input(InputEvent* event, void* ctx) {
@@ -656,25 +722,27 @@ static void wifi_draw(Canvas* canvas, void* model) {
     WifiModel* m = model;
     canvas_clear(canvas);
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 2, 9, "WLAN");
+    canvas_draw_str(canvas, 2, 9, L("Wi-Fi", "WLAN"));
     canvas_set_font(canvas, FontSecondary);
-    char hdr[24];
+    char hdr[32];
     int first = m->scroll;
     if(first > wifi_max_scroll(m)) first = wifi_max_scroll(m);
     if(m->count > WIFI_ROWS)
-        snprintf(hdr, sizeof(hdr), "%d-%d/%d Netze", first + 1, first + WIFI_ROWS, (int)m->count);
+        snprintf(
+            hdr, sizeof(hdr), "%d-%d/%d %s", first + 1, first + WIFI_ROWS, (int)m->count,
+            L("networks", "Netze"));
     else
-        snprintf(hdr, sizeof(hdr), "%d Netze", (int)m->count);
+        snprintf(hdr, sizeof(hdr), "%d %s", (int)m->count, L("networks", "Netze"));
     canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, hdr);
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->esp_seen) {
-        canvas_draw_str(canvas, 2, 26, "ESP32 antwortet nicht.");
-        canvas_draw_str(canvas, 2, 38, "AIO-Board aufgesteckt?");
-        canvas_draw_str(canvas, 2, 50, "Marauder-Firmware aktiv?");
+        canvas_draw_str(canvas, 2, 26, L("ESP32 not responding.", "ESP32 antwortet nicht."));
+        canvas_draw_str(canvas, 2, 38, L("AIO board attached?", "AIO-Board aufgesteckt?"));
+        canvas_draw_str(canvas, 2, 50, L("Marauder firmware on?", "Marauder-Firmware aktiv?"));
         return;
     }
     if(m->count == 0) {
-        canvas_draw_str(canvas, 2, 30, "Scanne Netze ...");
+        canvas_draw_str(canvas, 2, 30, L("Scanning networks ...", "Scanne Netze ..."));
         return;
     }
     for(int r = 0; r < WIFI_ROWS; r++) {
@@ -785,7 +853,11 @@ static void wifi_enter(void* ctx) {
         app->wifi_view, WifiModel * m, { m->count = 0; m->scroll = 0; m->esp_seen = false; }, true);
     aura_5v_on();
     app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
+    #if AURA_MOMENTUM
     app->wifi_serial = furi_hal_serial_control_acquire(momentum_settings.uart_esp_channel);
+#else
+    app->wifi_serial = furi_hal_serial_control_acquire(FuriHalSerialIdUsart);
+#endif
     if(app->wifi_serial) {
         furi_hal_serial_init(app->wifi_serial, 115200);
         furi_hal_serial_async_rx_start(app->wifi_serial, wifi_rx_cb, app, false);
@@ -824,9 +896,11 @@ static void show_placeholder(HaitoAura* app, const char* modul) {
     widget_add_string_element(
         app->widget_placeholder, 64, 8, AlignCenter, AlignTop, FontPrimary, modul);
     widget_add_string_element(
-        app->widget_placeholder, 64, 30, AlignCenter, AlignTop, FontSecondary, "Messung folgt");
+        app->widget_placeholder, 64, 30, AlignCenter, AlignTop, FontSecondary,
+        L("Planned", "Geplant"));
     widget_add_string_element(
-        app->widget_placeholder, 64, 44, AlignCenter, AlignTop, FontSecondary, "(Stufe 3)");
+        app->widget_placeholder, 64, 42, AlignCenter, AlignTop, FontSecondary,
+        L("for a later version", "in einer neuen Version"));
     view_dispatcher_switch_to_view(app->view_dispatcher, ViewPlaceholder);
 }
 
@@ -848,6 +922,10 @@ static void submenu_cb(void* ctx, uint32_t index) {
     case ItemBle:
         show_placeholder(app, "Bluetooth LE");
         break;
+    case ItemLang:
+        /* Rebuild the menu outside the submenu callback */
+        view_dispatcher_send_custom_event(app->view_dispatcher, EventToggleLang);
+        break;
     case ItemAbout:
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewAbout);
         break;
@@ -857,14 +935,41 @@ static void submenu_cb(void* ctx, uint32_t index) {
 }
 
 static void build_about(HaitoAura* app) {
+    widget_reset(app->widget_about);
     widget_add_string_element(
         app->widget_about, 64, 6, AlignCenter, AlignTop, FontPrimary, "[haito] aura");
     widget_add_string_element(
-        app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, "Funkfeld sichtbar machen");
+        app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, L("See the radio around you", "Funkfeld sichtbar machen"));
     widget_add_string_element(
-        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.8.1  -  haito.ch");
+        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, AURA_VERSION "  -  haito.ch");
     widget_add_string_element(
-        app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, "Nur eigenes Netz/Freigabe");
+        app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, L("Use with permission only", "Nur eigenes Netz/Freigabe"));
+}
+
+static void build_submenu(HaitoAura* app) {
+    submenu_reset(app->submenu);
+    submenu_set_header(app->submenu, "[haito] aura");
+    submenu_add_item(app->submenu, "Sub-GHz 433/868", ItemSubghz, submenu_cb, app);
+    submenu_add_item(app->submenu, "2.4 GHz (NRF24)", ItemNrf24, submenu_cb, app);
+    submenu_add_item(app->submenu, L("Locator (Sub-GHz)", "Peilen (Sub-GHz)"), ItemPeil, submenu_cb, app);
+    submenu_add_item(app->submenu, L("Wi-Fi (ESP32)", "WLAN (ESP32)"), ItemWifi, submenu_cb, app);
+    submenu_add_item(app->submenu, "Bluetooth LE", ItemBle, submenu_cb, app);
+    submenu_add_item(
+        app->submenu, L("Language: English", "Sprache: Deutsch"), ItemLang, submenu_cb, app);
+    submenu_add_item(app->submenu, "Info", ItemAbout, submenu_cb, app);
+}
+
+static bool custom_event_cb(void* ctx, uint32_t event) {
+    HaitoAura* app = ctx;
+    if(event == EventToggleLang) {
+        aura_lang = aura_lang ? 0 : 1;
+        aura_lang_save();
+        build_submenu(app);
+        submenu_set_selected_item(app->submenu, ItemLang);
+        build_about(app);
+        return true;
+    }
+    return false;
 }
 
 static HaitoAura* app_alloc(void) {
@@ -878,13 +983,9 @@ static HaitoAura* app_alloc(void) {
     view_dispatcher_attach_to_gui(app->view_dispatcher, gui, ViewDispatcherTypeFullscreen);
 
     app->submenu = submenu_alloc();
-    submenu_set_header(app->submenu, "[haito] aura");
-    submenu_add_item(app->submenu, "Sub-GHz 433/868", ItemSubghz, submenu_cb, app);
-    submenu_add_item(app->submenu, "2.4 GHz (NRF24)", ItemNrf24, submenu_cb, app);
-    submenu_add_item(app->submenu, "Peilen (Sub-GHz)", ItemPeil, submenu_cb, app);
-    submenu_add_item(app->submenu, "WLAN (ESP32)", ItemWifi, submenu_cb, app);
-    submenu_add_item(app->submenu, "Bluetooth LE", ItemBle, submenu_cb, app);
-    submenu_add_item(app->submenu, "Info", ItemAbout, submenu_cb, app);
+    build_submenu(app);
+    view_dispatcher_set_event_callback_context(app->view_dispatcher, app);
+    view_dispatcher_set_custom_event_callback(app->view_dispatcher, custom_event_cb);
     view_set_previous_callback(submenu_get_view(app->submenu), cb_exit);
     view_dispatcher_add_view(app->view_dispatcher, ViewSubmenu, submenu_get_view(app->submenu));
 
@@ -960,6 +1061,7 @@ static void app_free(HaitoAura* app) {
 
 int32_t haito_aura_app(void* p) {
     UNUSED(p);
+    aura_lang_load();
     HaitoAura* app = app_alloc();
     view_dispatcher_switch_to_view(app->view_dispatcher, ViewSubmenu);
     view_dispatcher_run(app->view_dispatcher);
