@@ -22,13 +22,15 @@ aura listens and displays. It shows where something is transmitting and how stro
 ### On a real device
 
 <p>
+<img src="docs/device/aura-apps.webp" width="49%" alt="App list on the Flipper Zero with [haito] aura and its icon selected">
 <img src="docs/device/aura-menu.webp" width="49%" alt="aura main menu on a Flipper Zero with the AIO board V1.4">
 <img src="docs/device/aura-subghz.webp" width="49%" alt="Sub-GHz scan, seven frequencies, status quiet">
 <img src="docs/device/aura-peilen.webp" width="49%" alt="Signal locator on 433.42 MHz at -92 dBm">
 <img src="docs/device/aura-wlan.webp" width="49%" alt="Wi-Fi list sorted by signal strength, network names blurred">
+<img src="docs/device/aura-info.webp" width="49%" alt="aura info screen, v0.8, haito.ch">
 </p>
 
-Main menu, Sub-GHz scan, signal locator and Wi-Fi list. The network names in the last photo are blurred.
+App list, main menu, Sub-GHz scan, signal locator, Wi-Fi list and info screen. The network names in the Wi-Fi photo are blurred.
 
 ### Details
 
