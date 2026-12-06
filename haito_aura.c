@@ -10,6 +10,7 @@
 #include <input/input.h>
 #include <lib/subghz/devices/devices.h>
 #include <storage/storage.h>
+#include <expansion/expansion.h>
 
 /* Momentum firmware exposes the NRF24 CS pin and the ESP32 UART as settings.
  * On the official firmware aura uses the defaults and probes both CS pins. */
@@ -171,6 +172,7 @@ typedef struct {
     View* peil_view;
     View* wifi_view;
     FuriHalSerialHandle* wifi_serial;
+    Expansion* expansion;
     FuriStreamBuffer* wifi_rx_stream;
     Widget* widget_placeholder;
     Widget* widget_about;
@@ -853,7 +855,10 @@ static void wifi_enter(void* ctx) {
         app->wifi_view, WifiModel * m, { m->count = 0; m->scroll = 0; m->esp_seen = false; }, true);
     aura_5v_on();
     app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
-    #if AURA_MOMENTUM
+    /* Expansion-Dienst vom UART fernhalten, solange aura ihn nutzt */
+    app->expansion = furi_record_open(RECORD_EXPANSION);
+    expansion_disable(app->expansion);
+#if AURA_MOMENTUM
     app->wifi_serial = furi_hal_serial_control_acquire(momentum_settings.uart_esp_channel);
 #else
     app->wifi_serial = furi_hal_serial_control_acquire(FuriHalSerialIdUsart);
@@ -882,6 +887,11 @@ static void wifi_exit(void* ctx) {
         furi_hal_serial_deinit(app->wifi_serial);
         furi_hal_serial_control_release(app->wifi_serial);
         app->wifi_serial = NULL;
+    }
+    if(app->expansion) {
+        expansion_enable(app->expansion);
+        furi_record_close(RECORD_EXPANSION);
+        app->expansion = NULL;
     }
     if(app->wifi_rx_stream) {
         furi_stream_buffer_free(app->wifi_rx_stream);
@@ -977,6 +987,7 @@ static HaitoAura* app_alloc(void) {
     app->worker = NULL;
     app->worker_running = false;
     app->device = NULL;
+    app->expansion = NULL;
 
     Gui* gui = furi_record_open(RECORD_GUI);
     app->view_dispatcher = view_dispatcher_alloc();
