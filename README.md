@@ -2,7 +2,7 @@
 
 Flipper Zero app that shows the radio activity around you. A defensive RF hygiene scanner by [haito].
 
-![aura v0.8 on a Flipper Zero with the AIO board V1.4, Wi-Fi module scanning for networks](docs/aura-flipper.webp)
+![aura v0.8 on a Flipper Zero with the AIO board V1.4, signal locator on 433.42 MHz](docs/aura-flipper.webp)
 
 aura listens and displays. It shows where something is transmitting and how strong it is. It does not identify devices. The CC1101 and the NRF24 are used in receive mode only, and the WLAN module asks the ESP32's Marauder firmware for an access point scan. aura never jams, replays or connects to anything.
 
