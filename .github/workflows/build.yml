@@ -22,6 +22,8 @@ jobs:
           - name: Momentum, release
             sdk-channel: release
             sdk-index-url: https://up.momentum-fw.dev/firmware/directory.json
+          - name: Momentum mntm-011
+            sdk-url: https://github.com/Next-Flip/Momentum-Firmware/releases/download/mntm-011/flipper-z-f7-sdk-mntm-011.zip
     steps:
       - uses: actions/checkout@v4
       - name: Build with ufbt
@@ -30,6 +32,7 @@ jobs:
         with:
           sdk-channel: ${{ matrix.sdk-channel }}
           sdk-index-url: ${{ matrix.sdk-index-url }}
+          sdk-url: ${{ matrix.sdk-url }}
           ufbt-args: ""
       - uses: actions/upload-artifact@v4
         with:
