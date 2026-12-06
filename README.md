@@ -42,7 +42,7 @@ App list, main menu, Sub-GHz scan, signal locator, Wi-Fi list and info screen. T
 ## Hardware
 
 - Flipper Zero running [Momentum firmware](https://github.com/Next-Flip/Momentum-Firmware) or the [official firmware](https://github.com/flipperdevices/flipperzero-firmware). Tested on Momentum `mntm-011` (target 7, API 86.0). The code also builds against Momentum `mntm-012` (API 87.1) and the official release `1.5.1` (API 88.2). Use the build that matches the firmware on your Flipper, otherwise the app will not start.
-- For the 2.4 GHz and Wi-Fi modules: an expansion board with an NRF24L01+ and an ESP32 running Marauder. Development uses an AIO V1.4 board.
+- For the 2.4 GHz and Wi-Fi modules: an expansion board with an NRF24L01+ and an ESP32 running Marauder. Development uses an AIO V1.4 board. Its slide switch selects the module: set it to NRF24 (red LED) for 2.4 GHz and to ESP32 (green LED) for Wi-Fi. aura reminds you of this when it cannot find the module.
 - The Wi-Fi module also works with the official Flipper Zero Wi-Fi devboard (ESP32-S2). It needs Marauder instead of the factory firmware; in Momentum, use GPIO > ESP > ESP Flasher > Quick Flash > Flipper WiFi Devboard > Marauder. Tested with Marauder v1.7.1. With the official firmware, the ESP Flasher app from the Flipper Apps Catalog can flash a Marauder build from the SD card.
 
 The two Sub-GHz modules need no extra hardware.

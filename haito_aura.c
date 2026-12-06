@@ -454,8 +454,9 @@ static void nrf24_draw(Canvas* canvas, void* model) {
     canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, "NRF24");
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->device_ok) {
-        canvas_draw_str(canvas, 2, 30, L("NRF24 not found.", "NRF24 nicht gefunden."));
-        canvas_draw_str(canvas, 2, 42, L("AIO board attached?", "AIO-Board aufgesteckt?"));
+        canvas_draw_str(canvas, 2, 26, L("NRF24 not found.", "NRF24 nicht gefunden."));
+        canvas_draw_str(canvas, 2, 38, L("AIO board: set the", "AIO-Board: Schalter"));
+        canvas_draw_str(canvas, 2, 50, L("switch to NRF24.", "auf NRF24 stellen."));
         return;
     }
     const int base = 56;
@@ -765,9 +766,10 @@ static void wifi_draw(Canvas* canvas, void* model) {
     canvas_draw_str_aligned(canvas, 127, 9, AlignRight, AlignBottom, hdr);
     canvas_draw_line(canvas, 0, 11, 127, 11);
     if(!m->esp_seen) {
-        canvas_draw_str(canvas, 2, 26, L("ESP32 not responding.", "ESP32 antwortet nicht."));
-        canvas_draw_str(canvas, 2, 38, L("AIO board attached?", "AIO-Board aufgesteckt?"));
-        canvas_draw_str(canvas, 2, 50, L("Marauder firmware on?", "Marauder-Firmware aktiv?"));
+        canvas_draw_str(canvas, 2, 23, L("ESP32 not responding.", "ESP32 antwortet nicht."));
+        canvas_draw_str(canvas, 2, 33, L("AIO board: set the", "AIO-Board: Schalter"));
+        canvas_draw_str(canvas, 2, 43, L("switch to ESP32.", "auf ESP32 stellen."));
+        canvas_draw_str(canvas, 2, 53, L("Marauder firmware on?", "Marauder-Firmware aktiv?"));
         return;
     }
     if(m->count == 0) {
