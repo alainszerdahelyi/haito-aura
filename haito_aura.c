@@ -9,7 +9,16 @@
 #include <gui/modules/widget.h>
 #include <input/input.h>
 #include <lib/subghz/devices/devices.h>
+#include <expansion/expansion.h>
+
+/* Momentum liefert Einstellungen fuer NRF24-CSN-Pin und ESP-UART. Auf der
+ * offiziellen Firmware fehlen sie, dort gelten feste Standardwerte. */
+#if __has_include(<momentum/settings.h>)
 #include <momentum/settings.h>
+#define AURA_MOMENTUM 1
+#else
+#define AURA_MOMENTUM 0
+#endif
 
 #define TAG "haito_aura"
 
@@ -27,6 +36,11 @@ static const uint32_t haito_aura_freqs[] = {
 #define NRF_CE (&gpio_ext_pb2)
 /* Aktiver SPI-Handle: CSN an Pin 4 (PA4) oder Pin 7 (PC3), siehe nrf_open() */
 static const FuriHalSpiBusHandle* nrf_spi = NULL;
+#if !AURA_MOMENTUM
+/* Offizielle Firmware: nur ein externer Handle mit CSN an Pin 4 (PA4).
+ * Fuer CSN an Pin 7 (PC3) eine Kopie davon mit ausgetauschtem CS-Pin. */
+static FuriHalSpiBusHandle nrf_bus_pc3;
+#endif
 
 /* 5 V an Pin 1 fuer Erweiterungsboards. Nur ausschalten, was aura selbst
  * eingeschaltet hat. Mehrere Versuche, wie in der Marauder-Begleit-App. */
@@ -113,6 +127,7 @@ typedef struct {
     View* peil_view;
     View* wifi_view;
     FuriHalSerialHandle* wifi_serial;
+    Expansion* expansion;
     FuriStreamBuffer* wifi_rx_stream;
     Widget* widget_placeholder;
     Widget* widget_about;
@@ -332,16 +347,17 @@ static void nrf_deinit(void) {
     furi_hal_gpio_init_simple(&gpio_ext_pc3, GpioModeAnalog);
     aura_5v_off();
 }
-/* Sucht das NRF24 an beiden ueblichen CSN-Pins, zuerst am Pin aus den
- * Momentum-Einstellungen (GPIO > SPI NRF24). Gibt true zurueck, wenn gefunden. */
+/* Sucht das NRF24 an beiden ueblichen CSN-Pins: auf Momentum zuerst am Pin
+ * aus GPIO > SPI NRF24, sonst zuerst an Pin 4. Gibt true zurueck, wenn gefunden. */
 static bool nrf_init(void) {
     aura_5v_on();
     furi_hal_gpio_init(NRF_CE, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
     furi_hal_gpio_write(NRF_CE, false);
     furi_delay_ms(5);
 
-    bool extra_first = momentum_settings.spi_nrf24_handle == SpiExtra;
     bool found;
+#if AURA_MOMENTUM
+    bool extra_first = momentum_settings.spi_nrf24_handle == SpiExtra;
     if(extra_first) {
         found = nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4) ||
                 nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3);
@@ -349,6 +365,12 @@ static bool nrf_init(void) {
         found = nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3) ||
                 nrf_try_bus(&furi_hal_spi_bus_handle_external_extra, &gpio_ext_pa4);
     }
+#else
+    nrf_bus_pc3 = furi_hal_spi_bus_handle_external;
+    nrf_bus_pc3.cs = &gpio_ext_pc3;
+    found = nrf_try_bus(&furi_hal_spi_bus_handle_external, &gpio_ext_pc3) ||
+            nrf_try_bus(&nrf_bus_pc3, &gpio_ext_pa4);
+#endif
     if(!found) return false;
 
     nrf_write_reg(NRF_REG_EN_AA, 0x00);
@@ -779,7 +801,14 @@ static void wifi_enter(void* ctx) {
         app->wifi_view, WifiModel * m, { m->count = 0; m->scroll = 0; m->esp_seen = false; }, true);
     aura_5v_on();
     app->wifi_rx_stream = furi_stream_buffer_alloc(2048, 1);
+    /* Der Dienst fuer Erweiterungsmodule belegt sonst den UART. */
+    app->expansion = furi_record_open(RECORD_EXPANSION);
+    expansion_disable(app->expansion);
+#if AURA_MOMENTUM
     app->wifi_serial = furi_hal_serial_control_acquire(momentum_settings.uart_esp_channel);
+#else
+    app->wifi_serial = furi_hal_serial_control_acquire(FuriHalSerialIdUsart); /* Pin 13/14 */
+#endif
     if(app->wifi_serial) {
         furi_hal_serial_init(app->wifi_serial, 115200);
         furi_hal_serial_async_rx_start(app->wifi_serial, wifi_rx_cb, app, false);
@@ -808,6 +837,11 @@ static void wifi_exit(void* ctx) {
     if(app->wifi_rx_stream) {
         furi_stream_buffer_free(app->wifi_rx_stream);
         app->wifi_rx_stream = NULL;
+    }
+    if(app->expansion) {
+        expansion_enable(app->expansion);
+        furi_record_close(RECORD_EXPANSION);
+        app->expansion = NULL;
     }
     aura_5v_off();
 }
@@ -856,7 +890,7 @@ static void build_about(HaitoAura* app) {
     widget_add_string_element(
         app->widget_about, 64, 22, AlignCenter, AlignTop, FontSecondary, "Funkfeld sichtbar machen");
     widget_add_string_element(
-        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.8  -  haito.ch");
+        app->widget_about, 64, 36, AlignCenter, AlignTop, FontSecondary, "v0.9  -  haito.ch");
     widget_add_string_element(
         app->widget_about, 64, 52, AlignCenter, AlignTop, FontSecondary, "Nur eigenes Netz/Freigabe");
 }
