@@ -1,4 +1,4 @@
-# [haito] aura
+# \[haito\] aura
 
 See the radio activity around you. aura only listens: it shows where something is transmitting and how strong it is. It never transmits, jams, replays or connects to anything.
 
