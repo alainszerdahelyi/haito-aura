@@ -115,7 +115,6 @@ typedef enum {
     ViewNrf24,
     ViewPeil,
     ViewWifi,
-    ViewPlaceholder,
     ViewAbout,
 } HaitoAuraViewId;
 
@@ -124,7 +123,6 @@ typedef enum {
     ItemNrf24,
     ItemPeil,
     ItemWifi,
-    ItemBle,
     ItemLang,
     ItemAbout,
 } HaitoAuraItem;
@@ -174,7 +172,6 @@ typedef struct {
     FuriHalSerialHandle* wifi_serial;
     Expansion* expansion;
     FuriStreamBuffer* wifi_rx_stream;
-    Widget* widget_placeholder;
     Widget* widget_about;
     FuriThread* worker;
     volatile bool worker_running;
@@ -900,20 +897,6 @@ static void wifi_exit(void* ctx) {
     aura_5v_off();
 }
 
-/* ---------- Platzhalter ---------- */
-static void show_placeholder(HaitoAura* app, const char* modul) {
-    widget_reset(app->widget_placeholder);
-    widget_add_string_element(
-        app->widget_placeholder, 64, 8, AlignCenter, AlignTop, FontPrimary, modul);
-    widget_add_string_element(
-        app->widget_placeholder, 64, 30, AlignCenter, AlignTop, FontSecondary,
-        L("Planned", "Geplant"));
-    widget_add_string_element(
-        app->widget_placeholder, 64, 42, AlignCenter, AlignTop, FontSecondary,
-        L("for a later version", "in einer neuen Version"));
-    view_dispatcher_switch_to_view(app->view_dispatcher, ViewPlaceholder);
-}
-
 static void submenu_cb(void* ctx, uint32_t index) {
     HaitoAura* app = ctx;
     switch(index) {
@@ -928,9 +911,6 @@ static void submenu_cb(void* ctx, uint32_t index) {
         break;
     case ItemWifi:
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewWifi);
-        break;
-    case ItemBle:
-        show_placeholder(app, "Bluetooth LE");
         break;
     case ItemLang:
         /* Rebuild the menu outside the submenu callback */
@@ -963,7 +943,6 @@ static void build_submenu(HaitoAura* app) {
     submenu_add_item(app->submenu, "2.4 GHz (NRF24)", ItemNrf24, submenu_cb, app);
     submenu_add_item(app->submenu, L("Locator (Sub-GHz)", "Peilen (Sub-GHz)"), ItemPeil, submenu_cb, app);
     submenu_add_item(app->submenu, L("Wi-Fi (ESP32)", "WLAN (ESP32)"), ItemWifi, submenu_cb, app);
-    submenu_add_item(app->submenu, "Bluetooth LE", ItemBle, submenu_cb, app);
     submenu_add_item(
         app->submenu, L("Language: English", "Sprache: Deutsch"), ItemLang, submenu_cb, app);
     submenu_add_item(app->submenu, "Info", ItemAbout, submenu_cb, app);
@@ -1038,10 +1017,6 @@ static HaitoAura* app_alloc(void) {
     view_set_previous_callback(app->wifi_view, cb_back_submenu);
     view_dispatcher_add_view(app->view_dispatcher, ViewWifi, app->wifi_view);
 
-    app->widget_placeholder = widget_alloc();
-    view_set_previous_callback(widget_get_view(app->widget_placeholder), cb_back_submenu);
-    view_dispatcher_add_view(app->view_dispatcher, ViewPlaceholder, widget_get_view(app->widget_placeholder));
-
     app->widget_about = widget_alloc();
     build_about(app);
     view_set_previous_callback(widget_get_view(app->widget_about), cb_back_submenu);
@@ -1056,14 +1031,12 @@ static void app_free(HaitoAura* app) {
     view_dispatcher_remove_view(app->view_dispatcher, ViewNrf24);
     view_dispatcher_remove_view(app->view_dispatcher, ViewPeil);
     view_dispatcher_remove_view(app->view_dispatcher, ViewWifi);
-    view_dispatcher_remove_view(app->view_dispatcher, ViewPlaceholder);
     view_dispatcher_remove_view(app->view_dispatcher, ViewAbout);
     submenu_free(app->submenu);
     view_free(app->subghz_view);
     view_free(app->nrf24_view);
     view_free(app->peil_view);
     view_free(app->wifi_view);
-    widget_free(app->widget_placeholder);
     widget_free(app->widget_about);
     view_dispatcher_free(app->view_dispatcher);
     furi_record_close(RECORD_GUI);
