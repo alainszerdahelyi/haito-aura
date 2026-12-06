@@ -474,28 +474,46 @@ static void nrf24_draw(Canvas* canvas, void* model) {
     canvas_draw_str_aligned(canvas, 127, 64, AlignRight, AlignBottom, "2525 MHz");
 }
 
+/* Each channel keeps a smoothed hit rate (time constant about 32 sweeps,
+ * roughly 2.5 s). The bars are scaled to the busiest channel, but never
+ * below a 10 % hit rate, so a single burst does not fill the screen and
+ * sparse traffic still shows. A fresh hit shows at once as a short bar. */
+#define NRF_RATE_FULL 65535u
+#define NRF_RATE_FLOOR (NRF_RATE_FULL * 10u / 100u)
+#define NRF_RECENT_SWEEPS 12
 static int32_t nrf24_worker(void* ctx) {
     HaitoAura* app = ctx;
+    uint16_t rate[NRF_CH_COUNT] = {0};
+    uint8_t recent[NRF_CH_COUNT] = {0};
     while(app->worker_running) {
         for(int ch = 0; ch < NRF_CH_COUNT && app->worker_running; ch++) {
             int rpd = nrf_scan_channel((uint8_t)ch);
             /* kurz abgeben, sonst kommen Menue und Zurueck-Taste nicht mehr dran */
             if((ch & 0x0F) == 0x0F) furi_delay_ms(1);
-            with_view_model(
-                app->nrf24_view,
-                Nrf24Model * m,
-                {
-                    if(rpd) {
-                        if(m->activity[ch] <= 80) m->activity[ch] += 20;
-                        else m->activity[ch] = 100;
-                    } else {
-                        if(m->activity[ch] >= 3) m->activity[ch] -= 3;
-                        else m->activity[ch] = 0;
-                    }
-                },
-                false);
+            if(rpd) {
+                rate[ch] += (uint16_t)((NRF_RATE_FULL - rate[ch]) >> 5);
+                recent[ch] = NRF_RECENT_SWEEPS;
+            } else {
+                rate[ch] -= (uint16_t)(rate[ch] >> 5);
+                if(recent[ch]) recent[ch]--;
+            }
         }
-        with_view_model(app->nrf24_view, Nrf24Model * m, { m->sweeps++; }, true);
+        uint32_t scale = NRF_RATE_FLOOR;
+        for(int ch = 0; ch < NRF_CH_COUNT; ch++)
+            if(rate[ch] > scale) scale = rate[ch];
+        with_view_model(
+            app->nrf24_view,
+            Nrf24Model * m,
+            {
+                for(int ch = 0; ch < NRF_CH_COUNT; ch++) {
+                    uint32_t a = (uint32_t)rate[ch] * 100u / scale;
+                    if(a > 100) a = 100;
+                    if(recent[ch] && a < 12) a = 12;
+                    m->activity[ch] = (uint8_t)a;
+                }
+                m->sweeps++;
+            },
+            true);
         furi_delay_ms(15);
     }
     return 0;
